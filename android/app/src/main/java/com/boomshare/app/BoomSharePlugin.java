@@ -1,0 +1,1546 @@
+package com.boomshare.app;
+
+import android.Manifest;
+import android.app.Activity;
+import android.app.DownloadManager;
+import android.bluetooth.BluetoothAdapter;
+import android.bluetooth.BluetoothDevice;
+import android.bluetooth.BluetoothSocket;
+import android.content.BroadcastReceiver;
+import android.content.ClipData;
+import android.content.Context;
+import android.content.Intent;
+import android.content.IntentFilter;
+import android.content.SharedPreferences;
+import android.content.pm.PackageInfo;
+import android.content.pm.PackageManager;
+import android.content.res.AssetFileDescriptor;
+import android.database.Cursor;
+import android.net.Uri;
+import android.os.Build;
+import android.os.Environment;
+import android.os.Handler;
+import android.os.Looper;
+import android.provider.OpenableColumns;
+import android.provider.Settings;
+
+import androidx.activity.result.ActivityResult;
+import androidx.core.content.ContextCompat;
+import androidx.core.content.FileProvider;
+
+import com.getcapacitor.JSArray;
+import com.getcapacitor.JSObject;
+import com.getcapacitor.Plugin;
+import com.getcapacitor.PluginCall;
+import com.getcapacitor.PluginMethod;
+import com.getcapacitor.annotation.ActivityCallback;
+import com.getcapacitor.annotation.CapacitorPlugin;
+import com.getcapacitor.annotation.Permission;
+import com.getcapacitor.annotation.PermissionCallback;
+
+import org.json.JSONArray;
+import org.json.JSONException;
+import org.json.JSONObject;
+
+import java.io.BufferedInputStream;
+import java.io.BufferedOutputStream;
+import java.io.ByteArrayOutputStream;
+import java.io.Closeable;
+import java.io.File;
+import java.io.IOException;
+import java.io.InputStream;
+import java.io.OutputStream;
+import java.net.ConnectException;
+import java.net.DatagramPacket;
+import java.net.DatagramSocket;
+import java.net.Inet4Address;
+import java.net.InetAddress;
+import java.net.InetSocketAddress;
+import java.net.InterfaceAddress;
+import java.net.NetworkInterface;
+import java.net.NoRouteToHostException;
+import java.net.Socket;
+import java.net.SocketTimeoutException;
+import java.nio.charset.StandardCharsets;
+import java.util.ArrayList;
+import java.util.Enumeration;
+import java.util.HashMap;
+import java.util.LinkedHashMap;
+import java.util.List;
+import java.util.Locale;
+import java.util.Map;
+import java.util.Set;
+import java.util.UUID;
+import java.util.concurrent.ConcurrentHashMap;
+
+@CapacitorPlugin(
+    name = "BoomShare",
+    permissions = {
+        @Permission(
+            alias = "bluetooth",
+            strings = {Manifest.permission.BLUETOOTH_SCAN, Manifest.permission.BLUETOOTH_CONNECT, Manifest.permission.ACCESS_FINE_LOCATION}
+        ),
+        @Permission(alias = "notifications", strings = {Manifest.permission.POST_NOTIFICATIONS}),
+        @Permission(alias = "localNetwork", strings = {Manifest.permission.ACCESS_LOCAL_NETWORK})
+    }
+)
+public class BoomSharePlugin extends Plugin {
+
+    public static final String PREFS = "boomshare";
+    public static final String KEY_NAME = "device_name";
+    private static final String KEY_DEVICE_ID = "device_id";
+    private static final String DISCOVER_REQUEST = "BOOMSHARE_DISCOVER_V1";
+    private static final String DISCOVER_REPLY_PREFIX = "BOOMSHARE_HERE_V1 ";
+    private static final String BT_GREETING = "BOOMSHARE_BT_V1";
+    private static final UUID BT_UUID = UUID.fromString("8f4d8c4e-6a1b-4c2d-9e3f-5a7b8c9d0e1f");
+
+    private static volatile BoomSharePlugin instance;
+    private final Handler mainHandler = new Handler(Looper.getMainLooper());
+    private final Map<String, Closeable> activeOutgoing = new ConcurrentHashMap<>();
+    private final Map<String, Boolean> cancelledOutgoing = new ConcurrentHashMap<>();
+    private final List<PendingRequest> pendingLocal = new ArrayList<>();
+    private boolean localPermissionInFlight = false;
+    private String pendingBtAction = null;
+    private volatile boolean scanning = false;
+    private boolean receiverRegistered = false;
+
+    private static class PendingRequest {
+        final String action;
+        final PluginCall call;
+
+        PendingRequest(String action, PluginCall call) {
+            this.action = action;
+            this.call = call;
+        }
+    }
+
+    private final TransferBus.Listener busListener = event -> {
+        if (instance != null) instance.notifyListeners("transferEvent", event);
+    };
+
+    private final BroadcastReceiver bluetoothReceiver = new BroadcastReceiver() {
+        @Override
+        public void onReceive(Context context, Intent intent) {
+            if (intent == null || intent.getAction() == null) return;
+            String action = intent.getAction();
+            if (BluetoothDevice.ACTION_FOUND.equals(action)) {
+                BluetoothDevice device = intent.getParcelableExtra(BluetoothDevice.EXTRA_DEVICE);
+                if (device != null) emitBluetoothDevice(device);
+            } else if (BluetoothAdapter.ACTION_DISCOVERY_FINISHED.equals(action)) {
+                scanning = false;
+                BluetoothAdapter adapter = BluetoothAdapter.getDefaultAdapter();
+                emitBluetoothState(true, adapter != null && adapter.isEnabled(), false, null);
+            } else if (BluetoothAdapter.ACTION_STATE_CHANGED.equals(action)) {
+                int state = intent.getIntExtra(BluetoothAdapter.EXTRA_STATE, BluetoothAdapter.ERROR);
+                boolean enabled = state == BluetoothAdapter.STATE_ON;
+                if (!enabled && state != BluetoothAdapter.STATE_TURNING_ON) scanning = false;
+                emitBluetoothState(true, state == BluetoothAdapter.STATE_ON, scanning, null);
+                if (enabled) restartBtListenerIfRunning();
+            } else if (BluetoothDevice.ACTION_BOND_STATE_CHANGED.equals(action)) {
+                BluetoothDevice device = intent.getParcelableExtra(BluetoothDevice.EXTRA_DEVICE);
+                if (device != null) emitBluetoothDevice(device);
+            }
+        }
+    };
+
+    // ----------------------------------------------------------- Lifecycle
+
+    @Override
+    public void load() {
+        instance = this;
+        TransferBus.addListener(busListener);
+        try {
+            IntentFilter filter = new IntentFilter();
+            filter.addAction(BluetoothDevice.ACTION_FOUND);
+            filter.addAction(BluetoothAdapter.ACTION_DISCOVERY_FINISHED);
+            filter.addAction(BluetoothAdapter.ACTION_STATE_CHANGED);
+            filter.addAction(BluetoothDevice.ACTION_BOND_STATE_CHANGED);
+            ContextCompat.registerReceiver(getContext(), bluetoothReceiver, filter, ContextCompat.RECEIVER_EXPORTED);
+            receiverRegistered = true;
+        } catch (Exception ignored) {
+            // Bluetooth events are optional.
+        }
+    }
+
+    @Override
+    protected void handleOnDestroy() {
+        if (instance == this) instance = null;
+        TransferBus.removeListener(busListener);
+        if (receiverRegistered) {
+            try {
+                getContext().unregisterReceiver(bluetoothReceiver);
+            } catch (Exception ignored) {
+                // Ignore.
+            }
+            receiverRegistered = false;
+        }
+        super.handleOnDestroy();
+    }
+
+    public static void emitReceiveState(final boolean running, final JSONObject network, final String error) {
+        final BoomSharePlugin plugin = instance;
+        if (plugin == null) return;
+        plugin.mainHandler.post(() -> {
+            JSObject data = new JSObject();
+            data.put("running", running);
+            if (network != null) {
+                JSObject net = new JSObject();
+                JSONArray ips = network.optJSONArray("ips");
+                net.put("ips", ips != null ? ips : new JSONArray());
+                net.put("port", network.optInt("port", TransferServer.HTTP_PORT_START));
+                net.put("downloadDir", network.optString("downloadDir", "Загрузки › BoomShare"));
+                data.put("network", net);
+            }
+            if (error != null) data.put("error", error);
+            try {
+                plugin.notifyListeners("receiveState", data);
+            } catch (Exception ignored) {
+                // Ignore.
+            }
+        });
+    }
+
+    // ------------------------------------------------------ Shared helpers
+
+    public static String getAppVersion(Context context) {
+        if (context == null) return "1.1.0";
+        try {
+            PackageInfo info = context.getPackageManager().getPackageInfo(context.getPackageName(), 0);
+            if (info.versionName != null && !info.versionName.isEmpty()) return info.versionName;
+        } catch (Exception ignored) {
+            // Fall back to the bundled version.
+        }
+        return "1.1.0";
+    }
+
+    public static String getDefaultDeviceName() {
+        String model = Build.MODEL;
+        if (model == null || model.trim().isEmpty()) return "Android";
+        model = model.trim();
+        return model.length() > 40 ? model.substring(0, 40) : model;
+    }
+
+    public static String getDeviceId(Context context) {
+        if (context == null) return "android-unknown";
+        SharedPreferences prefs = context.getSharedPreferences(PREFS, Context.MODE_PRIVATE);
+        String id = null;
+        try {
+            id = Settings.Secure.getString(context.getContentResolver(), Settings.Secure.ANDROID_ID);
+        } catch (Exception ignored) {
+            // Fall back to a generated id.
+        }
+        if (id == null || id.trim().isEmpty()) {
+            id = prefs.getString(KEY_DEVICE_ID, null);
+            if (id == null) {
+                id = UUID.randomUUID().toString();
+                prefs.edit().putString(KEY_DEVICE_ID, id).apply();
+            }
+        }
+        return "android-" + id;
+    }
+
+    private String cleanName(String value) {
+        if (value == null) return "";
+        String name = value.trim();
+        return name.length() > 40 ? name.substring(0, 40) : name;
+    }
+
+    private void saveName(String name) {
+        Context ctx = getContext();
+        if (ctx != null) ctx.getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit().putString(KEY_NAME, name).apply();
+    }
+
+    private boolean isGranted(String permission) {
+        Context ctx = getContext();
+        return ctx != null && ContextCompat.checkSelfPermission(ctx, permission) == PackageManager.PERMISSION_GRANTED;
+    }
+
+    private boolean needsLocalNetworkPermission() {
+        return Build.VERSION.SDK_INT >= 37 && !isGranted(Manifest.permission.ACCESS_LOCAL_NETWORK);
+    }
+
+    private boolean needsBluetoothPermissions() {
+        if (Build.VERSION.SDK_INT >= 31) {
+            return !isGranted(Manifest.permission.BLUETOOTH_SCAN) || !isGranted(Manifest.permission.BLUETOOTH_CONNECT);
+        }
+        if (Build.VERSION.SDK_INT >= 23) return !isGranted(Manifest.permission.ACCESS_FINE_LOCATION);
+        return false;
+    }
+
+    private boolean hasBluetoothConnectPermission() {
+        return Build.VERSION.SDK_INT < 31 || isGranted(Manifest.permission.BLUETOOTH_CONNECT);
+    }
+
+    private void restartBtListenerIfRunning() {
+        if (!BoomShareService.isReceiveRunning() || !hasBluetoothConnectPermission()) return;
+        TransferServer server = BoomShareService.getActiveServer();
+        if (server != null) server.startBluetoothListener();
+    }
+
+    private JSObject getNetworkInfoNow() {
+        TransferServer server = BoomShareService.getActiveServer();
+        JSONObject network = server != null ? server.networkJson() : null;
+        JSObject result = new JSObject();
+        JSONArray ips = network != null ? network.optJSONArray("ips") : null;
+        result.put("ips", ips != null && ips.length() > 0 ? ips : new JSONArray(getLocalIps()));
+        result.put("port", network != null ? network.optInt("port", TransferServer.HTTP_PORT_START) : TransferServer.HTTP_PORT_START);
+        result.put("downloadDir", network != null ? network.optString("downloadDir", "Загрузки › BoomShare") : "Загрузки › BoomShare");
+        return result;
+    }
+
+    private List<String> getLocalIps() {
+        List<String> result = new ArrayList<>();
+        try {
+            Enumeration<NetworkInterface> interfaces = NetworkInterface.getNetworkInterfaces();
+            while (interfaces != null && interfaces.hasMoreElements()) {
+                NetworkInterface nif = interfaces.nextElement();
+                if (!nif.isUp() || nif.isLoopback()) continue;
+                String lowerName = nif.getName().toLowerCase(Locale.ROOT);
+                if (lowerName.startsWith("rmnet") || lowerName.startsWith("dummy") || lowerName.startsWith("tun") || lowerName.startsWith("ppp")) continue;
+                Enumeration<InetAddress> addresses = nif.getInetAddresses();
+                while (addresses.hasMoreElements()) {
+                    InetAddress address = addresses.nextElement();
+                    if (address instanceof Inet4Address && !address.isLoopbackAddress() && !address.isLinkLocalAddress()) {
+                        String ip = address.getHostAddress();
+                        if (ip != null && !result.contains(ip)) result.add(ip);
+                    }
+                }
+            }
+        } catch (Exception ignored) {
+            // No network information.
+        }
+        return result;
+    }
+
+    private String getDynamicSeed() {
+        if (Build.VERSION.SDK_INT < 31) return null;
+        try {
+            Context ctx = getContext();
+            if (ctx == null) return null;
+            int id = ctx.getResources().getIdentifier("system_accent1_500", "color", "android");
+            if (id == 0) id = ctx.getResources().getIdentifier("system_accent1_600", "color", "android");
+            if (id == 0) return null;
+            int color = ContextCompat.getColor(ctx, id);
+            return String.format(Locale.ROOT, "#%06X", color & 0xFFFFFF);
+        } catch (Exception ignored) {
+            return null;
+        }
+    }
+
+    private static String encodeHeader(String value) {
+        try {
+            return java.net.URLEncoder.encode(value == null ? "" : value, "UTF-8").replace("+", "%20");
+        } catch (Exception ignored) {
+            return "";
+        }
+    }
+
+    private static String guessMime(String name) {
+        String lower = name == null ? "" : name.toLowerCase(Locale.ROOT);
+        int dot = lower.lastIndexOf('.');
+        String ext = dot >= 0 ? lower.substring(dot + 1) : "";
+        switch (ext) {
+            case "jpg":
+            case "jpeg": return "image/jpeg";
+            case "png": return "image/png";
+            case "gif": return "image/gif";
+            case "webp": return "image/webp";
+            case "heic": return "image/heic";
+            case "mp4": return "video/mp4";
+            case "mkv": return "video/x-matroska";
+            case "mov": return "video/quicktime";
+            case "webm": return "video/webm";
+            case "mp3": return "audio/mpeg";
+            case "flac": return "audio/flac";
+            case "wav": return "audio/wav";
+            case "m4a": return "audio/mp4";
+            case "ogg": return "audio/ogg";
+            case "pdf": return "application/pdf";
+            case "zip": return "application/zip";
+            case "rar": return "application/vnd.rar";
+            case "7z": return "application/x-7z-compressed";
+            case "apk": return "application/vnd.android.package-archive";
+            case "txt": return "text/plain";
+            case "json": return "application/json";
+            case "csv": return "text/csv";
+            default: return "application/octet-stream";
+        }
+    }
+
+    private static void closeQuietly(Closeable closeable) {
+        if (closeable == null) return;
+        try {
+            closeable.close();
+        } catch (Exception ignored) {
+            // Ignore.
+        }
+    }
+
+    private static String readLine(InputStream in, int maxBytes) throws IOException {
+        ByteArrayOutputStream buffer = new ByteArrayOutputStream(64);
+        int value;
+        while ((value = in.read()) != -1) {
+            if (value == '\n') return new String(buffer.toByteArray(), StandardCharsets.UTF_8);
+            if (value == '\r') continue;
+            if (buffer.size() >= maxBytes) return null;
+            buffer.write(value);
+        }
+        return null;
+    }
+
+    private long resolveSize(String uriString, long declared) {
+        if (declared > 0) return declared;
+        try (AssetFileDescriptor afd = getContext().getContentResolver().openAssetFileDescriptor(Uri.parse(uriString), "r")) {
+            if (afd != null && afd.getLength() >= 0) return afd.getLength();
+        } catch (Exception ignored) {
+            // Unknown size.
+        }
+        return declared;
+    }
+
+    // -------------------------------------------------------------- Init
+
+    @PluginMethod
+    public void init(PluginCall call) {
+        JSObject result = new JSObject();
+        result.put("platform", "android");
+        result.put("defaultName", getDefaultDeviceName());
+        result.put("appVersion", getAppVersion(getContext()));
+        result.put("deviceId", getDeviceId(getContext()));
+        String seed = getDynamicSeed();
+        if (seed != null) result.put("dynamicSeed", seed);
+        result.put("receiveRunning", BoomShareService.isReceiveRunning());
+        result.put("network", getNetworkInfoNow());
+        restartBtListenerIfRunning();
+        call.resolve(result);
+    }
+
+    @PluginMethod
+    public void getNetworkInfo(PluginCall call) {
+        String raw = call.getString("name");
+        if (raw != null && !raw.trim().isEmpty()) saveName(cleanName(raw));
+        call.resolve(getNetworkInfoNow());
+    }
+
+    @PluginMethod
+    public void setDeviceName(PluginCall call) {
+        String name = cleanName(call.getString("name"));
+        if (name.isEmpty()) {
+            call.reject("Имя устройства не может быть пустым.", "BAD_REQUEST");
+            return;
+        }
+        saveName(name);
+        restartBtListenerIfRunning();
+        call.resolve();
+    }
+
+    // ------------------------------------------------------- Permissions
+
+    private void runWithLocalNetwork(PluginCall call, String action) {
+        if (!needsLocalNetworkPermission()) {
+            performDeviceAction(action, call);
+            return;
+        }
+        boolean startRequest = false;
+        synchronized (pendingLocal) {
+            pendingLocal.add(new PendingRequest(action, call));
+            if (!localPermissionInFlight) {
+                localPermissionInFlight = true;
+                startRequest = true;
+            }
+        }
+        if (startRequest) requestPermissionForAlias("localNetwork", call, "localNetworkActionCallback");
+    }
+
+    @PermissionCallback
+    private void localNetworkActionCallback(PluginCall call) {
+        boolean granted = !needsLocalNetworkPermission();
+        List<PendingRequest> batch;
+        synchronized (pendingLocal) {
+            batch = new ArrayList<>(pendingLocal);
+            pendingLocal.clear();
+            localPermissionInFlight = false;
+        }
+        if (batch.isEmpty()) {
+            if (!granted && call != null) call.reject("Нужно разрешение на доступ к локальной сети.", "PERMISSION_DENIED");
+            return;
+        }
+        for (PendingRequest request : batch) {
+            if (granted) performDeviceAction(request.action, request.call);
+            else request.call.reject("Нужно разрешение на доступ к локальной сети. Разрешите его в настройках приложения.", "PERMISSION_DENIED");
+        }
+    }
+
+    private void performDeviceAction(String action, PluginCall call) {
+        if ("startReceive".equals(action)) requestNotificationsOrStart(call);
+        else if ("discover".equals(action)) doDiscover(call);
+        else if ("probe".equals(action)) doProbe(call);
+        else if ("send".equals(action)) doSendFiles(call);
+    }
+
+    private void requestNotificationsOrStart(PluginCall call) {
+        if (Build.VERSION.SDK_INT >= 33 && !isGranted(Manifest.permission.POST_NOTIFICATIONS)) {
+            requestPermissionForAlias("notifications", call, "notificationsCallback");
+        } else {
+            doStartReceive(call);
+        }
+    }
+
+    @PermissionCallback
+    private void notificationsCallback(PluginCall call) {
+        // Receiving works even if the user hides the ongoing notification.
+        doStartReceive(call);
+    }
+
+    // ----------------------------------------------------------- Receiving
+
+    @PluginMethod
+    public void startReceive(PluginCall call) {
+        runWithLocalNetwork(call, "startReceive");
+    }
+
+    private void doStartReceive(final PluginCall call) {
+        final Context ctx = getContext();
+        if (ctx == null) {
+            call.reject("Приложение недоступно.", "NO_CONTEXT");
+            return;
+        }
+        String name = cleanName(call.getString("name"));
+        if (name.isEmpty()) name = getDefaultDeviceName();
+        saveName(name);
+        Intent intent = new Intent(ctx, BoomShareService.class);
+        intent.setAction(BoomShareService.ACTION_START);
+        intent.putExtra(BoomShareService.EXTRA_NAME, name);
+        try {
+            ContextCompat.startForegroundService(ctx, intent);
+        } catch (Exception error) {
+            call.reject("Не удалось запустить приём: " + error.getMessage(), "START_FAILED");
+            return;
+        }
+        new Thread(() -> {
+            boolean runningNow = false;
+            for (int i = 0; i < 70; i++) {
+                if (BoomShareService.isReceiveRunning()) {
+                    runningNow = true;
+                    break;
+                }
+                if (BoomShareService.getLastError() != null) break;
+                try {
+                    Thread.sleep(25);
+                } catch (InterruptedException ignored) {
+                    Thread.currentThread().interrupt();
+                    break;
+                }
+            }
+            JSObject result = getNetworkInfoNow();
+            result.put("running", runningNow);
+            if (!runningNow) {
+                String error = BoomShareService.getLastError();
+                result.put("error", error != null ? error : "Не удалось запустить приём файлов.");
+            }
+            call.resolve(result);
+        }, "BoomShare-StartReceive").start();
+    }
+
+    @PluginMethod
+    public void stopReceive(final PluginCall call) {
+        final Context ctx = getContext();
+        if (ctx == null) {
+            call.resolve();
+            return;
+        }
+        try {
+            ctx.stopService(new Intent(ctx, BoomShareService.class));
+        } catch (Exception ignored) {
+            // Ignore.
+        }
+        new Thread(() -> {
+            for (int i = 0; i < 80 && BoomShareService.isReceiveRunning(); i++) {
+                try {
+                    Thread.sleep(20);
+                } catch (InterruptedException ignored) {
+                    Thread.currentThread().interrupt();
+                    break;
+                }
+            }
+            call.resolve();
+        }, "BoomShare-StopReceive").start();
+    }
+
+    // ----------------------------------------------------------- Discovery
+
+    @PluginMethod
+    public void discover(PluginCall call) {
+        runWithLocalNetwork(call, "discover");
+    }
+
+    private void doDiscover(final PluginCall call) {
+        new Thread(() -> {
+            Map<String, JSONObject> peers = new LinkedHashMap<>();
+            DatagramSocket socket = null;
+            try {
+                socket = new DatagramSocket();
+                socket.setBroadcast(true);
+                socket.setSoTimeout(300);
+                byte[] request = DISCOVER_REQUEST.getBytes(StandardCharsets.UTF_8);
+                List<InetAddress> targets = new ArrayList<>();
+                try {
+                    targets.add(InetAddress.getByName("255.255.255.255"));
+                } catch (Exception ignored) {
+                    // No limited broadcast.
+                }
+                try {
+                    Enumeration<NetworkInterface> interfaces = NetworkInterface.getNetworkInterfaces();
+                    while (interfaces != null && interfaces.hasMoreElements()) {
+                        NetworkInterface nif = interfaces.nextElement();
+                        if (!nif.isUp() || nif.isLoopback()) continue;
+                        for (InterfaceAddress address : nif.getInterfaceAddresses()) {
+                            InetAddress broadcast = address.getBroadcast();
+                            if (broadcast != null && !targets.contains(broadcast)) targets.add(broadcast);
+                        }
+                    }
+                } catch (Exception ignored) {
+                    // Use the limited broadcast only.
+                }
+                for (InetAddress target : targets) {
+                    try {
+                        socket.send(new DatagramPacket(request, request.length, target, TransferServer.DISCOVERY_PORT));
+                    } catch (Exception ignored) {
+                        // Some interfaces reject broadcast.
+                    }
+                }
+                long deadline = System.currentTimeMillis() + 1700;
+                byte[] buffer = new byte[4096];
+                String selfId = getDeviceId(getContext());
+                while (System.currentTimeMillis() < deadline) {
+                    DatagramPacket packet = new DatagramPacket(buffer, buffer.length);
+                    try {
+                        socket.receive(packet);
+                    } catch (SocketTimeoutException ignored) {
+                        continue;
+                    } catch (Exception ignored) {
+                        break;
+                    }
+                    String text = new String(packet.getData(), packet.getOffset(), packet.getLength(), StandardCharsets.UTF_8);
+                    if (!text.startsWith(DISCOVER_REPLY_PREFIX)) continue;
+                    try {
+                        JSONObject data = new JSONObject(text.substring(DISCOVER_REPLY_PREFIX.length()));
+                        if (!"BoomShare".equals(data.optString("app"))) continue;
+                        String id = data.optString("id");
+                        int port = data.optInt("port", 0);
+                        if (id.isEmpty() || id.equals(selfId) || port <= 0 || port > 65535) continue;
+                        if (packet.getAddress() == null) continue;
+                        String host = packet.getAddress().getHostAddress();
+                        String name = data.optString("name", "Устройство");
+                        String kind = "pc".equals(data.optString("deviceType")) ? "computer" : "phone";
+                        peers.put(id, peerJson(id, name, host, port, "wifi", kind, null, null));
+                    } catch (Exception ignored) {
+                        // Ignore malformed replies.
+                    }
+                }
+            } catch (Exception ignored) {
+                // Returns whatever was found.
+            } finally {
+                if (socket != null) socket.close();
+            }
+            JSObject result = new JSObject();
+            result.put("peers", new JSONArray(peers.values()));
+            call.resolve(result);
+        }, "BoomShare-Discover").start();
+    }
+
+    @PluginMethod
+    public void probe(PluginCall call) {
+        runWithLocalNetwork(call, "probe");
+    }
+
+    private void doProbe(final PluginCall call) {
+        String rawHost = call.getString("host");
+        final String host = rawHost != null ? rawHost.trim() : "";
+        Integer rawPort = call.getInt("port");
+        final int port = rawPort != null ? rawPort : TransferServer.HTTP_PORT_START;
+        new Thread(() -> {
+            JSONObject peer = probeHost(host, port);
+            JSObject result = new JSObject();
+            if (peer != null) result.put("peer", peer);
+            else result.put("peer", JSONObject.NULL);
+            call.resolve(result);
+        }, "BoomShare-Probe").start();
+    }
+
+    private JSONObject probeHost(String host, int port) {
+        if (host.isEmpty() || port < 1 || port > 65535) return null;
+        Socket socket = null;
+        try {
+            socket = new Socket();
+            socket.connect(new InetSocketAddress(host, port), 2500);
+            socket.setSoTimeout(3000);
+            String request = "GET /api/ping HTTP/1.1\r\nHost: " + host + ":" + port + "\r\nConnection: close\r\n\r\n";
+            OutputStream out = socket.getOutputStream();
+            out.write(request.getBytes(StandardCharsets.US_ASCII));
+            out.flush();
+            InputStream in = new BufferedInputStream(socket.getInputStream());
+            String statusLine = readLine(in, 1024);
+            if (statusLine == null || !statusLine.contains(" 200")) return null;
+            Map<String, String> headers = new HashMap<>();
+            String line;
+            while ((line = readLine(in, 4096)) != null && !line.isEmpty()) {
+                int colon = line.indexOf(':');
+                if (colon > 0) headers.put(line.substring(0, colon).trim().toLowerCase(Locale.ROOT), line.substring(colon + 1).trim());
+            }
+            String body = readResponseBody(in, headers);
+            if (body == null) return null;
+            JSONObject data = new JSONObject(body);
+            if (!"BoomShare".equals(data.optString("app")) || data.optString("id").isEmpty()) return null;
+            String kind = "pc".equals(data.optString("deviceType")) ? "computer" : "phone";
+            return peerJson(data.optString("id"), data.optString("name", "Устройство"), host, port, "wifi", kind, null, null);
+        } catch (Exception ignored) {
+            return null;
+        } finally {
+            closeQuietly(socket);
+        }
+    }
+
+    private static String readResponseBody(InputStream in, Map<String, String> headers) {
+        try {
+            long contentLength = -1;
+            String rawLength = headers.get("content-length");
+            if (rawLength != null) {
+                try {
+                    contentLength = Long.parseLong(rawLength.trim());
+                } catch (Exception ignored) {
+                    contentLength = -1;
+                }
+            }
+            if (contentLength < 0 || contentLength > 65536) return null;
+            ByteArrayOutputStream buffer = new ByteArrayOutputStream((int) contentLength);
+            byte[] chunk = new byte[4096];
+            long remaining = contentLength;
+            while (remaining > 0) {
+                int read = in.read(chunk, 0, (int) Math.min(chunk.length, remaining));
+                if (read < 0) break;
+                buffer.write(chunk, 0, read);
+                remaining -= read;
+            }
+            if (remaining > 0) return null;
+            return new String(buffer.toByteArray(), StandardCharsets.UTF_8);
+        } catch (Exception ignored) {
+            return null;
+        }
+    }
+
+    private static JSONObject peerJson(String id, String name, String host, int port, String transport, String kind, Boolean paired, String address) throws JSONException {
+        JSONObject peer = new JSONObject();
+        peer.put("id", id);
+        peer.put("name", name == null || name.isEmpty() ? "Устройство" : name);
+        peer.put("host", host == null ? "" : host);
+        peer.put("port", port);
+        peer.put("transport", transport);
+        if (kind != null) peer.put("kind", kind);
+        if (paired != null) peer.put("paired", paired);
+        if (address != null) peer.put("address", address);
+        return peer;
+    }
+
+    // ------------------------------------------------------------ Sending
+
+    @PluginMethod
+    public void sendFiles(PluginCall call) {
+        runWithLocalNetwork(call, "send");
+    }
+
+    private void doSendFiles(final PluginCall call) {
+        String rawBatch = call.getString("batchId");
+        final String batchId = rawBatch != null ? rawBatch : "";
+        JSONObject peerRaw = call.getObject("peer");
+        final JSONObject peer = peerRaw != null ? peerRaw : new JSONObject();
+        String sender = cleanName(call.getString("senderName"));
+        final String senderName = sender.isEmpty() ? getDefaultDeviceName() : sender;
+        JSArray itemsRaw = call.getArray("items");
+        final JSONArray items = itemsRaw != null ? itemsRaw : new JSONArray();
+        if (peer.optString("host", "").isEmpty() || items.length() == 0) {
+            call.reject("Некорректные данные для отправки.", "BAD_REQUEST");
+            return;
+        }
+        new Thread(() -> {
+            for (int i = 0; i < items.length(); i++) {
+                JSONObject item = items.optJSONObject(i);
+                if (item == null) continue;
+                String id = item.optString("id", "");
+                if (id.isEmpty()) id = UUID.randomUUID().toString();
+                if ("bluetooth".equals(peer.optString("transport", "wifi"))) sendBluetoothItem(id, batchId, peer, senderName, item);
+                else sendWifiItem(id, batchId, peer, senderName, item);
+            }
+            call.resolve();
+        }, "BoomShare-Send").start();
+    }
+
+    @PluginMethod
+    public void cancelTransfer(PluginCall call) {
+        String id = call.getString("id");
+        if (id == null || id.isEmpty()) {
+            call.resolve();
+            return;
+        }
+        cancelledOutgoing.put(id, Boolean.TRUE);
+        Closeable active = activeOutgoing.remove(id);
+        if (active != null) closeQuietly(active);
+        BoomShareService.cancelIncoming(id);
+        call.resolve();
+    }
+
+    private void emitTransfer(String id, String batchId, String direction, String transport, String status, String fileName, long fileSize, long bytes, String mime, String peerName, String host, String error, String uri, String path) {
+        JSONObject event = new JSONObject();
+        try {
+            event.put("id", id);
+            if (batchId != null && !batchId.isEmpty()) event.put("batchId", batchId);
+            event.put("direction", direction);
+            event.put("transport", transport);
+            event.put("status", status);
+            event.put("fileName", fileName);
+            event.put("fileSize", fileSize);
+            event.put("bytes", bytes);
+            if (mime != null) event.put("mime", mime);
+            event.put("peerName", peerName);
+            if (host != null) event.put("host", host);
+            if (error != null) event.put("error", error);
+            if (uri != null) event.put("uri", uri);
+            if (path != null) event.put("path", path);
+            event.put("timestamp", System.currentTimeMillis());
+        } catch (JSONException ignored) {
+            // Ignore.
+        }
+        TransferBus.publish(event);
+    }
+
+    private void sendWifiItem(String id, String batchId, JSONObject peer, String senderName, JSONObject item) {
+        String fileName = item.optString("name", "file");
+        if (fileName.isEmpty()) fileName = "file";
+        String mime = item.optString("mime", "application/octet-stream");
+        if (mime.isEmpty()) mime = "application/octet-stream";
+        String uriString = item.optString("uri", "");
+        String host = peer.optString("host", "");
+        int port = peer.optInt("port", 0);
+        String peerName = peer.optString("name", "Устройство");
+        if (peerName.isEmpty()) peerName = "Устройство";
+        long size = item.optLong("size", 0);
+
+        Socket socket = null;
+        InputStream source = null;
+        OutputStream out = null;
+        boolean done = false;
+        long bytes = 0;
+        long lastEmit = 0;
+        emitTransfer(id, batchId, "send", "wifi", "started", fileName, size, 0, mime, peerName, host, null, null, null);
+        try {
+            if (uriString.isEmpty()) throw new IOException("Файл недоступен для чтения.");
+            size = resolveSize(uriString, size);
+            if (size <= 0) throw new IOException("Не удалось определить размер файла.");
+            source = getContext().getContentResolver().openInputStream(Uri.parse(uriString));
+            if (source == null) throw new IOException("Файл недоступен для чтения.");
+
+            socket = new Socket();
+            activeOutgoing.put(id, socket);
+            socket.connect(new InetSocketAddress(host, port), 8000);
+            if (cancelledOutgoing.containsKey(id)) throw new IOException("cancelled");
+            socket.setSoTimeout(30000);
+            socket.setTcpNoDelay(true);
+            out = new BufferedOutputStream(socket.getOutputStream(), 128 * 1024);
+
+            String header = "POST /api/upload HTTP/1.1\r\n"
+                + "Host: " + host + ":" + port + "\r\n"
+                + "Content-Type: " + mime + "\r\n"
+                + "Content-Length: " + size + "\r\n"
+                + "Connection: close\r\n"
+                + "X-Boom-Id: " + getDeviceId(getContext()) + "\r\n"
+                + "X-Boom-Name: " + encodeHeader(senderName) + "\r\n"
+                + "X-Boom-File-Name: " + encodeHeader(fileName) + "\r\n"
+                + "X-Boom-File-Size: " + size + "\r\n"
+                + "X-Boom-Mime: " + encodeHeader(mime) + "\r\n"
+                + "X-Boom-Transfer-Id: " + id + "\r\n\r\n";
+            out.write(header.getBytes(StandardCharsets.UTF_8));
+            out.flush();
+
+            byte[] buffer = new byte[128 * 1024];
+            int read;
+            while ((read = source.read(buffer)) != -1) {
+                out.write(buffer, 0, read);
+                bytes += read;
+                long now = System.currentTimeMillis();
+                if (now - lastEmit >= 100) {
+                    lastEmit = now;
+                    emitTransfer(id, batchId, "send", "wifi", "progress", fileName, size, bytes, mime, peerName, host, null, null, null);
+                }
+                if (cancelledOutgoing.containsKey(id)) throw new IOException("cancelled");
+            }
+            out.flush();
+            if (bytes != size) throw new IOException("Размер файла изменился во время отправки.");
+
+            BufferedInputStream in = new BufferedInputStream(socket.getInputStream());
+            String statusLine = readLine(in, 2048);
+            if (statusLine == null) throw new IOException("Соединение прервано.");
+            String[] statusParts = statusLine.split(" ");
+            int statusCode = 0;
+            try {
+                statusCode = Integer.parseInt(statusParts.length > 1 ? statusParts[1] : "0");
+            } catch (Exception ignored) {
+                statusCode = 0;
+            }
+            Map<String, String> responseHeaders = new HashMap<>();
+            String line;
+            while ((line = readLine(in, 4096)) != null && !line.isEmpty()) {
+                int colon = line.indexOf(':');
+                if (colon > 0) responseHeaders.put(line.substring(0, colon).trim().toLowerCase(Locale.ROOT), line.substring(colon + 1).trim());
+            }
+            if (statusCode != 200) {
+                String message = "Устройство отклонило файл.";
+                String body = readResponseBody(in, responseHeaders);
+                if (body != null && !body.isEmpty()) {
+                    try {
+                        String serverError = new JSONObject(body).optString("error", "");
+                        if (!serverError.isEmpty()) message = serverError;
+                    } catch (Exception ignored) {
+                        // Keep the generic message.
+                    }
+                }
+                throw new IOException(message);
+            }
+            done = true;
+            emitTransfer(id, batchId, "send", "wifi", "done", fileName, size, bytes, mime, peerName, host, null, null, null);
+        } catch (Exception error) {
+            if (!done) {
+                boolean cancelled = cancelledOutgoing.remove(id) != null || "cancelled".equals(error.getMessage());
+                if (cancelled) {
+                    emitTransfer(id, batchId, "send", "wifi", "cancelled", fileName, size, bytes, mime, peerName, host, null, null, null);
+                } else {
+                    emitTransfer(id, batchId, "send", "wifi", "error", fileName, size, bytes, mime, peerName, host, friendlyError(error), null, null);
+                }
+            }
+        } finally {
+            activeOutgoing.remove(id);
+            cancelledOutgoing.remove(id);
+            closeQuietly(source);
+            closeQuietly(out);
+            closeQuietly(socket);
+        }
+    }
+
+    private void sendBluetoothItem(String id, String batchId, JSONObject peer, String senderName, JSONObject item) {
+        String fileName = item.optString("name", "file");
+        if (fileName.isEmpty()) fileName = "file";
+        String mime = item.optString("mime", "application/octet-stream");
+        if (mime.isEmpty()) mime = "application/octet-stream";
+        String uriString = item.optString("uri", "");
+        String address = peer.optString("address", peer.optString("host", ""));
+        String peerName = peer.optString("name", "Bluetooth");
+        if (peerName.isEmpty()) peerName = "Bluetooth";
+        long size = item.optLong("size", 0);
+
+        BluetoothSocket socket = null;
+        InputStream source = null;
+        OutputStream out = null;
+        boolean done = false;
+        long bytes = 0;
+        long lastEmit = 0;
+        emitTransfer(id, batchId, "send", "bluetooth", "started", fileName, size, 0, mime, peerName, address, null, null, null);
+        try {
+            if (!hasBluetoothConnectPermission()) throw new SecurityException("permission");
+            if (uriString.isEmpty()) throw new IOException("Файл недоступен для чтения.");
+            size = resolveSize(uriString, size);
+            if (size <= 0) throw new IOException("Не удалось определить размер файла.");
+            BluetoothAdapter adapter = BluetoothAdapter.getDefaultAdapter();
+            if (adapter == null) throw new IOException("Bluetooth не поддерживается на этом устройстве.");
+            if (!adapter.isEnabled()) throw new IOException("Bluetooth выключен.");
+            BluetoothDevice device = adapter.getRemoteDevice(address);
+            if (device.getBondState() != BluetoothDevice.BOND_BONDED) throw new IOException("Сначала сопрягите устройство в Bluetooth.");
+            try {
+                adapter.cancelDiscovery();
+            } catch (Exception ignored) {
+                // Discovery is not running.
+            }
+            source = getContext().getContentResolver().openInputStream(Uri.parse(uriString));
+            if (source == null) throw new IOException("Файл недоступен для чтения.");
+
+            socket = device.createRfcommSocketToServiceRecord(BT_UUID);
+            activeOutgoing.put(id, socket);
+            if (cancelledOutgoing.containsKey(id)) throw new IOException("cancelled");
+            socket.connect();
+            if (cancelledOutgoing.containsKey(id)) throw new IOException("cancelled");
+            out = new BufferedOutputStream(socket.getOutputStream(), 64 * 1024);
+
+            JSONObject header = new JSONObject();
+            header.put("fileName", fileName);
+            header.put("size", size);
+            header.put("mime", mime);
+            header.put("name", senderName);
+            header.put("transferId", id);
+            out.write((BT_GREETING + "\n").getBytes(StandardCharsets.UTF_8));
+            out.write((header.toString() + "\n").getBytes(StandardCharsets.UTF_8));
+            out.flush();
+
+            byte[] buffer = new byte[64 * 1024];
+            int read;
+            while ((read = source.read(buffer)) != -1) {
+                out.write(buffer, 0, read);
+                bytes += read;
+                long now = System.currentTimeMillis();
+                if (now - lastEmit >= 150) {
+                    lastEmit = now;
+                    emitTransfer(id, batchId, "send", "bluetooth", "progress", fileName, size, bytes, mime, peerName, address, null, null, null);
+                }
+                if (cancelledOutgoing.containsKey(id)) throw new IOException("cancelled");
+            }
+            out.flush();
+            if (bytes != size) throw new IOException("Размер файла изменился во время отправки.");
+
+            InputStream in = socket.getInputStream();
+            String ack = readLine(in, 64);
+            String ackText = ack != null ? ack.trim() : "";
+            if (!"OK".equals(ackText)) {
+                if (ackText.startsWith("ERR")) throw new IOException("Устройство не смогло сохранить файл.");
+                throw new IOException("Соединение прервано.");
+            }
+            done = true;
+            emitTransfer(id, batchId, "send", "bluetooth", "done", fileName, size, bytes, mime, peerName, address, null, null, null);
+        } catch (Exception error) {
+            if (!done) {
+                boolean cancelled = cancelledOutgoing.remove(id) != null || "cancelled".equals(error.getMessage());
+                if (cancelled) {
+                    emitTransfer(id, batchId, "send", "bluetooth", "cancelled", fileName, size, bytes, mime, peerName, address, null, null, null);
+                } else {
+                    String message = friendlyError(error);
+                    String raw = error.getMessage() != null ? error.getMessage().toLowerCase(Locale.ROOT) : "";
+                    if (raw.contains("read failed") || raw.contains("socket closed") || raw.contains("connection reset") || raw.contains("broken pipe")) {
+                        message = "Не удалось подключиться по Bluetooth. Включите приём на втором устройстве и повторите.";
+                    }
+                    emitTransfer(id, batchId, "send", "bluetooth", "error", fileName, size, bytes, mime, peerName, address, message, null, null);
+                }
+            }
+        } finally {
+            activeOutgoing.remove(id);
+            cancelledOutgoing.remove(id);
+            closeQuietly(source);
+            closeQuietly(out);
+            closeQuietly(socket);
+        }
+    }
+
+    private static String friendlyError(Throwable error) {
+        if (error instanceof SocketTimeoutException) return "Время ожидания истекло. Проверьте соединение.";
+        if (error instanceof ConnectException) return "Устройство не отвечает. Включён ли на нём приём?";
+        if (error instanceof NoRouteToHostException) return "Устройство недоступно в сети.";
+        if (error instanceof SecurityException) return "Нужно разрешение на доступ к файлам или сети.";
+        if (error instanceof IllegalArgumentException) return "Некорректный адрес устройства.";
+        String message = error.getMessage();
+        if (message == null || message.isEmpty()) return "Не удалось передать файл.";
+        if (message.contains("EPERM") || message.contains("Permission denied")) return "Нет доступа к сети или файлу.";
+        if (message.contains("ENOSPC") || message.contains("No space")) return "На устройстве недостаточно места.";
+        return message;
+    }
+
+    // ------------------------------------------------------------ Files
+
+    @PluginMethod
+    public void chooseFiles(PluginCall call) {
+        Intent intent = new Intent(Intent.ACTION_OPEN_DOCUMENT);
+        intent.addCategory(Intent.CATEGORY_OPENABLE);
+        intent.setType("*/*");
+        intent.putExtra(Intent.EXTRA_ALLOW_MULTIPLE, true);
+        intent.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION | Intent.FLAG_GRANT_PERSISTABLE_URI_PERMISSION);
+        try {
+            startActivityForResult(call, intent, "pickFilesResult");
+        } catch (Exception error) {
+            call.reject("Не удалось открыть выбор файлов: " + error.getMessage(), "PICK_FAILED");
+        }
+    }
+
+    @ActivityCallback
+    private void pickFilesResult(PluginCall call, ActivityResult result) {
+        if (call == null) return;
+        JSONArray files = new JSONArray();
+        try {
+            if (result != null && result.getResultCode() == Activity.RESULT_OK && result.getData() != null) {
+                Intent data = result.getData();
+                List<Uri> uris = new ArrayList<>();
+                ClipData clip = data.getClipData();
+                if (clip != null) {
+                    for (int i = 0; i < clip.getItemCount(); i++) {
+                        Uri uri = clip.getItemAt(i).getUri();
+                        if (uri != null) uris.add(uri);
+                    }
+                } else if (data.getData() != null) {
+                    uris.add(data.getData());
+                }
+                for (Uri uri : uris) {
+                    try {
+                        files.put(fileRefJson(uri));
+                    } catch (Exception ignored) {
+                        // Skip files that cannot be read.
+                    }
+                }
+            }
+        } catch (Exception ignored) {
+            // Return whatever was collected.
+        }
+        JSObject response = new JSObject();
+        response.put("files", files);
+        call.resolve(response);
+    }
+
+    private JSONObject fileRefJson(Uri uri) throws Exception {
+        Context ctx = getContext();
+        try {
+            ctx.getContentResolver().takePersistableUriPermission(uri, Intent.FLAG_GRANT_READ_URI_PERMISSION);
+        } catch (Exception ignored) {
+            // Some providers do not support persistable permissions.
+        }
+        String displayName = null;
+        long size = -1;
+        try (Cursor cursor = ctx.getContentResolver().query(uri, new String[] {OpenableColumns.DISPLAY_NAME, OpenableColumns.SIZE}, null, null, null)) {
+            if (cursor != null && cursor.moveToFirst()) {
+                int nameIndex = cursor.getColumnIndex(OpenableColumns.DISPLAY_NAME);
+                int sizeIndex = cursor.getColumnIndex(OpenableColumns.SIZE);
+                if (nameIndex >= 0 && !cursor.isNull(nameIndex)) displayName = cursor.getString(nameIndex);
+                if (sizeIndex >= 0 && !cursor.isNull(sizeIndex)) size = cursor.getLong(sizeIndex);
+            }
+        }
+        if (displayName == null || displayName.isEmpty()) {
+            String segment = uri.getLastPathSegment();
+            displayName = segment != null && !segment.isEmpty() ? segment : "file";
+        }
+        String mime = ctx.getContentResolver().getType(uri);
+        if (mime == null || mime.isEmpty()) mime = guessMime(displayName);
+        if (size < 0) {
+            try (AssetFileDescriptor afd = ctx.getContentResolver().openAssetFileDescriptor(uri, "r")) {
+                if (afd != null) size = afd.getLength();
+            } catch (Exception ignored) {
+                // Keep unknown size as 0; native resolves it before sending.
+            }
+        }
+        if (size < 0) size = 0;
+        JSONObject file = new JSONObject();
+        file.put("id", UUID.randomUUID().toString());
+        file.put("uri", uri.toString());
+        file.put("name", displayName);
+        file.put("size", size);
+        file.put("mime", mime);
+        return file;
+    }
+
+    @PluginMethod
+    public void openFile(PluginCall call) {
+        String uriString = call.getString("uri");
+        String path = call.getString("path");
+        String mime = call.getString("mime");
+        Context ctx = getContext();
+        if (ctx == null) {
+            call.reject("Приложение недоступно.", "NO_CONTEXT");
+            return;
+        }
+        try {
+            if ((uriString == null || uriString.isEmpty()) && path != null && !path.isEmpty()) {
+                uriString = FileProvider.getUriForFile(ctx, ctx.getPackageName() + ".fileprovider", new File(path)).toString();
+            }
+            if (uriString == null || uriString.isEmpty()) {
+                call.reject("Файл недоступен.", "NOT_FOUND");
+                return;
+            }
+            Uri uri = Uri.parse(uriString);
+            if (mime == null || mime.isEmpty() || "*/*".equals(mime) || "application/octet-stream".equals(mime)) {
+                String detected = ctx.getContentResolver().getType(uri);
+                if (detected != null && !detected.isEmpty()) mime = detected;
+            }
+            if (mime == null || mime.isEmpty()) mime = "*/*";
+            Intent intent = new Intent(Intent.ACTION_VIEW);
+            intent.setDataAndType(uri, mime);
+            intent.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION | Intent.FLAG_ACTIVITY_NEW_TASK);
+            ctx.startActivity(intent);
+            call.resolve();
+        } catch (Exception error) {
+            call.reject("Не удалось открыть файл: " + (error.getMessage() != null ? error.getMessage() : "нет подходящего приложения"), "OPEN_FAILED");
+        }
+    }
+
+    @PluginMethod
+    public void openFolder(PluginCall call) {
+        // The UI hides "open folder" on Android; files open directly from history.
+        call.resolve();
+    }
+
+    @PluginMethod
+    public void chooseFolder(PluginCall call) {
+        JSObject result = new JSObject();
+        result.put("path", JSONObject.NULL);
+        call.resolve(result);
+    }
+
+    // ------------------------------------------------------------ Settings
+
+    @PluginMethod
+    public void openHotspotSettings(PluginCall call) {
+        Context ctx = getContext();
+        if (ctx == null) {
+            call.resolve();
+            return;
+        }
+        Intent intent = new Intent("android.settings.TETHER_WIFI_SETTINGS");
+        intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+        try {
+            ctx.startActivity(intent);
+        } catch (Exception error) {
+            try {
+                ctx.startActivity(new Intent(Settings.ACTION_WIRELESS_SETTINGS).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK));
+            } catch (Exception ignored) {
+                call.reject("Не удалось открыть настройки точки доступа.", "NO_SETTINGS");
+                return;
+            }
+        }
+        call.resolve();
+    }
+
+    @PluginMethod
+    public void openUrl(PluginCall call) {
+        String url = call.getString("url");
+        Context ctx = getContext();
+        if (ctx == null || url == null || !(url.startsWith("https://") || url.startsWith("http://"))) {
+            call.reject("Некорректная ссылка.", "BAD_REQUEST");
+            return;
+        }
+        try {
+            Intent intent = new Intent(Intent.ACTION_VIEW, Uri.parse(url));
+            intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+            ctx.startActivity(intent);
+            call.resolve();
+        } catch (Exception error) {
+            call.reject("Не удалось открыть ссылку.", "OPEN_FAILED");
+        }
+    }
+
+    @PluginMethod
+    public void downloadUpdate(PluginCall call) {
+        String url = call.getString("url");
+        String rawName = call.getString("fileName");
+        Context ctx = getContext();
+        if (ctx == null || url == null || !url.startsWith("https://")) {
+            call.reject("Некорректная ссылка обновления.", "BAD_REQUEST");
+            return;
+        }
+        String fileName = rawName != null && !rawName.isEmpty() ? rawName.replaceAll("[^A-Za-z0-9._-]", "_") : "BoomShare-update.apk";
+        if (!fileName.toLowerCase(Locale.ROOT).endsWith(".apk")) fileName = fileName + ".apk";
+        try {
+            DownloadManager manager = (DownloadManager) ctx.getSystemService(Context.DOWNLOAD_SERVICE);
+            if (manager == null) {
+                call.reject("Загрузка недоступна на этом устройстве.", "DOWNLOAD_FAILED");
+                return;
+            }
+            DownloadManager.Request request = new DownloadManager.Request(Uri.parse(url));
+            request.setTitle(fileName);
+            request.setDescription("Обновление BoomShare");
+            request.setMimeType("application/vnd.android.package-archive");
+            request.setNotificationVisibility(DownloadManager.Request.VISIBILITY_VISIBLE_NOTIFY_COMPLETED);
+            request.setDestinationInExternalPublicDir(Environment.DIRECTORY_DOWNLOADS, fileName);
+            long downloadId = manager.enqueue(request);
+            JSObject result = new JSObject();
+            result.put("id", downloadId);
+            call.resolve(result);
+        } catch (Exception error) {
+            call.reject("Не удалось начать загрузку: " + (error.getMessage() != null ? error.getMessage() : "ошибка"), "DOWNLOAD_FAILED");
+        }
+    }
+
+    @PluginMethod
+    public void openAppSettings(PluginCall call) {
+        Context ctx = getContext();
+        if (ctx != null) {
+            try {
+                Intent intent = new Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS, Uri.parse("package:" + ctx.getPackageName()));
+                intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+                ctx.startActivity(intent);
+            } catch (Exception ignored) {
+                // Ignore.
+            }
+        }
+        call.resolve();
+    }
+
+    // ------------------------------------------------------------ History replay
+
+    @PluginMethod
+    public void getEventsSince(PluginCall call) {
+        long since = 0L;
+        try {
+            Object raw = call.getData().opt("since");
+            if (raw instanceof Number) since = ((Number) raw).longValue();
+        } catch (Exception ignored) {
+            since = 0L;
+        }
+        JSONArray events = new JSONArray();
+        for (JSONObject event : TransferBus.eventsSince(since)) events.put(event);
+        JSObject result = new JSObject();
+        result.put("events", events);
+        call.resolve(result);
+    }
+
+    // ------------------------------------------------------------ Bluetooth
+
+    @PluginMethod
+    public void getBluetoothState(PluginCall call) {
+        if (BluetoothAdapter.getDefaultAdapter() == null) {
+            call.resolve(bluetoothUnsupported());
+            return;
+        }
+        if (needsBluetoothPermissions()) {
+            pendingBtAction = "btState";
+            requestPermissionForAlias("bluetooth", call, "bluetoothPermissionCallback");
+            return;
+        }
+        doGetBluetoothState(call);
+    }
+
+    @PluginMethod
+    public void startBluetoothScan(PluginCall call) {
+        if (BluetoothAdapter.getDefaultAdapter() == null) {
+            call.resolve(bluetoothUnsupported());
+            return;
+        }
+        if (needsBluetoothPermissions()) {
+            pendingBtAction = "btScan";
+            requestPermissionForAlias("bluetooth", call, "bluetoothPermissionCallback");
+            return;
+        }
+        doStartBluetoothScan(call);
+    }
+
+    @PluginMethod
+    public void bondDevice(PluginCall call) {
+        if (BluetoothAdapter.getDefaultAdapter() == null) {
+            call.reject("Bluetooth не поддерживается на этом устройстве.", "BLUETOOTH_UNSUPPORTED");
+            return;
+        }
+        if (needsBluetoothPermissions()) {
+            pendingBtAction = "btBond";
+            requestPermissionForAlias("bluetooth", call, "bluetoothPermissionCallback");
+            return;
+        }
+        doBondDevice(call);
+    }
+
+    @PluginMethod
+    public void requestEnableBluetooth(PluginCall call) {
+        if (BluetoothAdapter.getDefaultAdapter() == null) {
+            call.reject("Bluetooth не поддерживается на этом устройстве.", "BLUETOOTH_UNSUPPORTED");
+            return;
+        }
+        if (needsBluetoothPermissions()) {
+            pendingBtAction = "btEnable";
+            requestPermissionForAlias("bluetooth", call, "bluetoothPermissionCallback");
+            return;
+        }
+        doRequestEnableBluetooth(call);
+    }
+
+    @PluginMethod
+    public void stopBluetoothScan(PluginCall call) {
+        try {
+            BluetoothAdapter adapter = BluetoothAdapter.getDefaultAdapter();
+            if (adapter != null && hasBluetoothConnectPermission() && adapter.isDiscovering()) adapter.cancelDiscovery();
+        } catch (Exception ignored) {
+            // Discovery is already stopped.
+        }
+        scanning = false;
+        BluetoothAdapter adapter = BluetoothAdapter.getDefaultAdapter();
+        emitBluetoothState(true, adapter != null && adapter.isEnabled(), false, null);
+        call.resolve();
+    }
+
+    @PermissionCallback
+    private void bluetoothPermissionCallback(PluginCall call) {
+        if (needsBluetoothPermissions()) {
+            pendingBtAction = null;
+            call.reject("Нужно разрешение на доступ к устройствам рядом. Разрешите его в настройках приложения.", "PERMISSION_DENIED");
+            return;
+        }
+        restartBtListenerIfRunning();
+        String action = pendingBtAction;
+        pendingBtAction = null;
+        if ("btState".equals(action)) doGetBluetoothState(call);
+        else if ("btScan".equals(action)) doStartBluetoothScan(call);
+        else if ("btBond".equals(action)) doBondDevice(call);
+        else if ("btEnable".equals(action)) doRequestEnableBluetooth(call);
+        else call.resolve();
+    }
+
+    private JSObject bluetoothUnsupported() {
+        JSObject result = new JSObject();
+        result.put("supported", false);
+        result.put("enabled", false);
+        result.put("scanning", false);
+        result.put("devices", new JSONArray());
+        return result;
+    }
+
+    private void doGetBluetoothState(PluginCall call) {
+        BluetoothAdapter adapter = BluetoothAdapter.getDefaultAdapter();
+        if (adapter == null) {
+            call.resolve(bluetoothUnsupported());
+            return;
+        }
+        boolean enabled = adapter.isEnabled();
+        JSObject result = new JSObject();
+        result.put("supported", true);
+        result.put("enabled", enabled);
+        result.put("scanning", scanning && enabled);
+        result.put("devices", bondedDevicesJson());
+        restartBtListenerIfRunning();
+        call.resolve(result);
+    }
+
+    private void doStartBluetoothScan(PluginCall call) {
+        BluetoothAdapter adapter = BluetoothAdapter.getDefaultAdapter();
+        if (adapter == null) {
+            call.resolve(bluetoothUnsupported());
+            return;
+        }
+        JSObject result = new JSObject();
+        result.put("supported", true);
+        if (!adapter.isEnabled()) {
+            result.put("enabled", false);
+            result.put("scanning", false);
+            result.put("devices", new JSONArray());
+            call.resolve(result);
+            return;
+        }
+        try {
+            if (adapter.isDiscovering()) adapter.cancelDiscovery();
+            boolean started = adapter.startDiscovery();
+            scanning = started;
+            result.put("enabled", true);
+            result.put("scanning", started);
+            result.put("devices", bondedDevicesJson());
+            if (!started) result.put("error", "Не удалось запустить поиск Bluetooth-устройств.");
+            else emitBluetoothState(true, true, true, null);
+            call.resolve(result);
+        } catch (SecurityException error) {
+            call.reject("Нужно разрешение на доступ к устройствам рядом.", "PERMISSION_DENIED");
+        } catch (Exception error) {
+            call.reject("Не удалось запустить поиск: " + error.getMessage(), "SCAN_FAILED");
+        }
+    }
+
+    private void doBondDevice(PluginCall call) {
+        String address = call.getString("address");
+        BluetoothAdapter adapter = BluetoothAdapter.getDefaultAdapter();
+        if (adapter == null || address == null || address.isEmpty()) {
+            call.reject("Не указано Bluetooth-устройство.", "BAD_REQUEST");
+            return;
+        }
+        if (!adapter.isEnabled()) {
+            call.reject("Bluetooth выключен.", "BLUETOOTH_OFF");
+            return;
+        }
+        try {
+            BluetoothDevice device = adapter.getRemoteDevice(address);
+            if (device.getBondState() == BluetoothDevice.BOND_BONDED) {
+                emitBluetoothDevice(device);
+                call.resolve();
+                return;
+            }
+            boolean started = device.createBond();
+            if (!started && device.getBondState() != BluetoothDevice.BOND_BONDING) {
+                call.reject("Не удалось начать сопряжение. Попробуйте сопрячь устройство в настройках Bluetooth.", "BOND_FAILED");
+                return;
+            }
+            call.resolve();
+        } catch (SecurityException error) {
+            call.reject("Нужно разрешение на доступ к устройствам рядом.", "PERMISSION_DENIED");
+        } catch (Exception error) {
+            call.reject("Не удалось начать сопряжение: " + error.getMessage(), "BOND_FAILED");
+        }
+    }
+
+    private void doRequestEnableBluetooth(PluginCall call) {
+        try {
+            Intent intent = new Intent(BluetoothAdapter.ACTION_REQUEST_ENABLE);
+            startActivityForResult(call, intent, "enableBluetoothResult");
+        } catch (Exception error) {
+            call.reject("Не удалось открыть запрос на включение Bluetooth.", "ENABLE_FAILED");
+        }
+    }
+
+    @ActivityCallback
+    private void enableBluetoothResult(PluginCall call, ActivityResult result) {
+        BluetoothAdapter adapter = BluetoothAdapter.getDefaultAdapter();
+        boolean supported = adapter != null;
+        boolean enabled = supported && adapter.isEnabled();
+        emitBluetoothState(supported, enabled, scanning, null);
+        if (enabled) restartBtListenerIfRunning();
+        if (call != null) call.resolve();
+    }
+
+    private JSONArray bondedDevicesJson() {
+        JSONArray devices = new JSONArray();
+        try {
+            BluetoothAdapter adapter = BluetoothAdapter.getDefaultAdapter();
+            if (adapter == null || !adapter.isEnabled()) return devices;
+            Set<BluetoothDevice> bonded = adapter.getBondedDevices();
+            if (bonded == null) return devices;
+            for (BluetoothDevice device : bonded) {
+                JSONObject peer = bluetoothDeviceJson(device);
+                if (peer != null) devices.put(peer);
+            }
+        } catch (Exception ignored) {
+            // Permission missing or adapter is off.
+        }
+        return devices;
+    }
+
+    private JSONObject bluetoothDeviceJson(BluetoothDevice device) {
+        if (device == null) return null;
+        try {
+            String address = device.getAddress();
+            if (address == null || address.isEmpty()) return null;
+            String name = null;
+            try {
+                name = device.getName();
+            } catch (SecurityException ignored) {
+                name = null;
+            }
+            if (name == null || name.trim().isEmpty()) name = "Bluetooth-устройство";
+            boolean paired = device.getBondState() == BluetoothDevice.BOND_BONDED;
+            return peerJson("bt:" + address, name, address, 0, "bluetooth", "phone", paired, address);
+        } catch (Exception ignored) {
+            return null;
+        }
+    }
+
+    private void emitBluetoothDevice(BluetoothDevice device) {
+        JSONObject peer = bluetoothDeviceJson(device);
+        if (peer == null) return;
+        JSONArray devices = new JSONArray();
+        devices.put(peer);
+        JSObject event = new JSObject();
+        event.put("devices", devices);
+        try {
+            notifyListeners("bluetoothPeers", event);
+        } catch (Exception ignored) {
+            // Ignore.
+        }
+    }
+
+    private void emitBluetoothState(boolean supported, boolean enabled, boolean scan, String error) {
+        JSObject event = new JSObject();
+        event.put("supported", supported);
+        event.put("enabled", enabled);
+        event.put("scanning", scan && enabled);
+        if (enabled) {
+            JSONArray bonded = bondedDevicesJson();
+            if (bonded.length() > 0) event.put("devices", bonded);
+        }
+        if (error != null) event.put("error", error);
+        try {
+            notifyListeners("bluetoothState", event);
+        } catch (Exception ignored) {
+            // Ignore.
+        }
+    }
+}

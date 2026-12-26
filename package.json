@@ -1,0 +1,78 @@
+{
+  "name": "boomshare",
+  "version": "1.1.0",
+  "private": true,
+  "description": "BoomShare — быстрый обмен файлами по Wi‑Fi, точке доступа и Bluetooth",
+  "author": "BoomShare",
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/bogdangotj/BoomShare.git"
+  },
+  "type": "module",
+  "main": "electron/main.cjs",
+  "scripts": {
+    "dev": "vite --host 127.0.0.1",
+    "typecheck": "tsc --noEmit",
+    "build": "tsc --noEmit && vite build",
+    "electron:start": "npm run build && electron .",
+    "desktop:dist": "npm run build && electron-builder --win portable --x64",
+    "android:sync": "npm run build && cap sync android",
+    "android:apk": "npm run android:sync && cd android && gradlew.bat assembleDebug",
+    "android:release": "npm run android:sync && cd android && gradlew.bat assembleRelease"
+  },
+  "dependencies": {
+    "@capacitor/android": "9.2.1",
+    "@capacitor/app": "^9.0.3",
+    "@capacitor/core": "9.2.1",
+    "@fontsource-variable/roboto-flex": "^6.0.0",
+    "@material/material-color-utilities": "^0.4.0",
+    "material-symbols": "^0.51.0",
+    "react": "^19.3.1",
+    "react-dom": "^19.3.1"
+  },
+  "devDependencies": {
+    "@capacitor/cli": "9.2.1",
+    "@types/node": "^24.0.0",
+    "@types/react": "^19.0.0",
+    "@types/react-dom": "^19.0.0",
+    "@vitejs/plugin-react": "^6.4.0",
+    "electron": "45.8.2",
+    "electron-builder": "26.18.0",
+    "typescript": "^7.1.2",
+    "vite": "^8.4.6"
+  },
+  "build": {
+    "appId": "com.boomshare.app",
+    "productName": "BoomShare",
+    "artifactName": "BoomShare-${version}-portable.${ext}",
+    "directories": {
+      "output": "release"
+    },
+    "files": [
+      "dist/**/*",
+      "electron/**/*",
+      "package.json"
+    ],
+    "win": {
+      "target": [
+        {
+          "target": "portable",
+          "arch": [
+            "x64"
+          ]
+        }
+      ]
+    },
+    "portable": {
+      "artifactName": "BoomShare-${version}-portable.exe"
+    },
+    "publish": [
+      {
+        "provider": "github",
+        "owner": "bogdangotj",
+        "repo": "BoomShare",
+        "releaseType": "release"
+      }
+    ]
+  }
+}
