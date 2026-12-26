@@ -49,6 +49,7 @@ import java.util.Locale;
 import java.util.Map;
 import java.util.UUID;
 import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.TimeUnit;
@@ -68,6 +69,7 @@ public class TransferServer {
     public static final int HTTP_PORT_START = 47821;
     public static final String BT_GREETING = "BOOMSHARE_BT_V1";
     private static final int HTTP_PORT_TRIES = 10;
+    private static final long OFFER_TIMEOUT_MS = 120000L;
     private static final String DISCOVER_REQUEST = "BOOMSHARE_DISCOVER_V1";
     private static final String DISCOVER_REPLY_PREFIX = "BOOMSHARE_HERE_V1 ";
     private static final UUID BT_UUID = UUID.fromString("8f4d8c4e-6a1b-4c2d-9e3f-5a7b8c9d0e1f");
@@ -81,6 +83,12 @@ public class TransferServer {
     private final AtomicBoolean btListenerStarted = new AtomicBoolean(false);
     private final Map<String, Closeable> activeTransfers = new ConcurrentHashMap<>();
     private final Map<String, Boolean> cancelledTransfers = new ConcurrentHashMap<>();
+    private final Map<String, PendingOffer> pendingOffers = new ConcurrentHashMap<>();
+
+    private static class PendingOffer {
+        final CountDownLatch latch = new CountDownLatch(1);
+        volatile boolean accepted = false;
+    }
 
     private volatile ServerSocket httpServer;
     private volatile int httpPort = 0;
@@ -138,6 +146,11 @@ public class TransferServer {
             closeQuietly(entry.getValue());
         }
         activeTransfers.clear();
+        for (PendingOffer offer : new ArrayList<>(pendingOffers.values())) {
+            offer.accepted = false;
+            offer.latch.countDown();
+        }
+        pendingOffers.clear();
         pool.shutdownNow();
         try {
             pool.awaitTermination(300, TimeUnit.MILLISECONDS);
@@ -217,6 +230,51 @@ public class TransferServer {
         cancelledTransfers.put(transferId, Boolean.TRUE);
         Closeable socket = activeTransfers.remove(transferId);
         closeQuietly(socket);
+        PendingOffer offer = pendingOffers.get(transferId);
+        if (offer != null) {
+            offer.accepted = false;
+            offer.latch.countDown();
+        }
+    }
+
+    /** Called by the UI when the user accepts or declines an incoming file. */
+    public boolean respondToOffer(String transferId, boolean accept) {
+        if (transferId == null) return false;
+        PendingOffer offer = pendingOffers.get(transferId);
+        if (offer == null) return false;
+        offer.accepted = accept;
+        offer.latch.countDown();
+        return true;
+    }
+
+    /**
+     * Publishes an "offered" event and waits for the user's decision before any file data is read.
+     * Returns false if the offer was declined, cancelled or timed out (a cancelled event is published).
+     */
+    private boolean awaitAcceptance(String transferId, String transport, String fileName, long fileSize, String mime, String peerName, String host) {
+        PendingOffer offer = new PendingOffer();
+        pendingOffers.put(transferId, offer);
+        TransferBus.publish(makeEvent(transferId, null, "receive", transport, "offered", fileName, fileSize, 0, mime, peerName, host));
+        boolean accepted = false;
+        boolean timedOut = false;
+        try {
+            accepted = offer.latch.await(OFFER_TIMEOUT_MS, TimeUnit.MILLISECONDS) && offer.accepted;
+            timedOut = !accepted && offer.latch.getCount() > 0;
+        } catch (InterruptedException error) {
+            Thread.currentThread().interrupt();
+        } finally {
+            pendingOffers.remove(transferId, offer);
+        }
+        if (!accepted) {
+            JSONObject event = makeEvent(transferId, null, "receive", transport, "cancelled", fileName, fileSize, 0, mime, peerName, host);
+            try {
+                event.put("error", timedOut ? "Время ожидания истекло." : "Файл отклонён.");
+            } catch (JSONException ignored) {
+                // Ignore.
+            }
+            TransferBus.publish(event);
+        }
+        return accepted;
     }
 
     private String currentName() {
@@ -280,10 +338,6 @@ public class TransferServer {
                 return;
             }
             if ("POST".equals(method) && "/api/upload".equals(path)) {
-                if ("100-continue".equalsIgnoreCase(headers.get("expect"))) {
-                    out.write("HTTP/1.1 100 Continue\r\n\r\n".getBytes(StandardCharsets.US_ASCII));
-                    out.flush();
-                }
                 handleHttpUpload(socket, in, out, headers);
                 return;
             }
@@ -321,6 +375,14 @@ public class TransferServer {
             return;
         }
         String host = socket.getInetAddress() != null ? socket.getInetAddress().getHostAddress() : "";
+        if (!awaitAcceptance(transferId, "wifi", fileName, declaredSize, mime, peerName, host)) {
+            writeJson(out, 403, errorJson("Файл отклонён."));
+            return;
+        }
+        if ("100-continue".equalsIgnoreCase(headers.get("expect"))) {
+            out.write("HTTP/1.1 100 Continue\r\n\r\n".getBytes(StandardCharsets.US_ASCII));
+            out.flush();
+        }
         receivePayload(socket, in, out, transferId, "wifi", fileName, mime, peerName, host, declaredSize, contentLength, true);
     }
 
@@ -649,6 +711,15 @@ public class TransferServer {
             } catch (SecurityException ignored) {
                 // Address is only informational.
             }
+            if (!awaitAcceptance(transferId, "bluetooth", fileName, size, mime, peerName, host)) {
+                try {
+                    out.write("DENIED\n".getBytes(StandardCharsets.US_ASCII));
+                    out.flush();
+                } catch (IOException ignored) {
+                    // Client is already gone.
+                }
+                return;
+            }
             receivePayload(socket, in, out, transferId, "bluetooth", fileName, mime, peerName, host, size, size, false);
         } catch (Exception ignored) {
             // Malformed input or dropped Bluetooth connection.
@@ -696,7 +767,7 @@ public class TransferServer {
 
     private static void writeJson(OutputStream out, int status, JSONObject payload) throws IOException {
         byte[] body = payload.toString().getBytes(StandardCharsets.UTF_8);
-        String reason = status == 200 ? "OK" : status == 400 ? "Bad Request" : status == 404 ? "Not Found" : status == 411 ? "Length Required" : "Internal Server Error";
+        String reason = status == 200 ? "OK" : status == 400 ? "Bad Request" : status == 403 ? "Forbidden" : status == 404 ? "Not Found" : status == 411 ? "Length Required" : "Internal Server Error";
         String head = "HTTP/1.1 " + status + " " + reason + "\r\n"
             + "Content-Type: application/json; charset=utf-8\r\n"
             + "Content-Length: " + body.length + "\r\n"

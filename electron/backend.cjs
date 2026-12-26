@@ -716,7 +716,8 @@ function createBackend(options) {
           'X-Boom-Transfer-Id': id,
         },
       });
-      req.setTimeout(30000, () => {
+      // Long enough for the receiver to confirm an incoming file.
+      req.setTimeout(120000, () => {
         req.destroy(Object.assign(new Error('Время ожидания истекло.'), { code: 'ETIMEDOUT' }));
       });
 

@@ -155,6 +155,8 @@ function SelectedFilesPanel({ boom }: { boom: BoomShareController }) {
 function transferStatusText(transfer: UiTransfer): string {
   const target = transfer.direction === 'receive' ? `от ${transfer.peerName}` : `для ${transfer.peerName}`;
   switch (transfer.status) {
+    case 'offered':
+      return `Входящий файл · от ${transfer.peerName}`;
     case 'queued':
       return `В очереди · ${target}`;
     case 'started':
@@ -174,6 +176,7 @@ function transferStatusText(transfer: UiTransfer): string {
 
 function TransferCard({ transfer, boom }: { transfer: UiTransfer; boom: BoomShareController }) {
   const active = transfer.status === 'queued' || transfer.status === 'started' || transfer.status === 'progress';
+  const offered = transfer.status === 'offered';
   const percent = formatPercent(transfer.bytes, transfer.fileSize);
   const remainingSeconds = transfer.speed > 0 ? Math.max(0, (transfer.fileSize - transfer.bytes) / transfer.speed) : 0;
   const eta = transfer.status === 'progress' ? formatEta(remainingSeconds) : '';
@@ -195,7 +198,11 @@ function TransferCard({ transfer, boom }: { transfer: UiTransfer; boom: BoomShar
           </div>
           <p className="transfer-status-line">{transferStatusText(transfer)}</p>
         </div>
-        {active ? (
+        {offered ? (
+          <span className="transfer-result-icon">
+            <Icon name="download" />
+          </span>
+        ) : active ? (
           <button
             type="button"
             className="icon-btn transfer-cancel"
@@ -229,38 +236,50 @@ function TransferCard({ transfer, boom }: { transfer: UiTransfer; boom: BoomShar
               ? `${formatBytes(transfer.bytes)} из ${formatBytes(transfer.fileSize)} · ${transportLabel(transfer.transport)}`
               : `${formatBytes(transfer.fileSize)} · ${transportLabel(transfer.transport)}`}
         </span>
-        <span>
-          {transfer.status === 'progress' && (
-            <>
-              {transfer.speed > 0 ? formatSpeed(transfer.speed) : 'Передача…'}
-              {eta ? ` · осталось ${eta}` : ''}
-            </>
-          )}
-          {transfer.status === 'done' && isReceive && transfer.uri && (
-            <button
-              type="button"
-              className="transfer-open-btn"
-              onClick={() =>
-                void boom.openEntry({
-                  id: transfer.id,
-                  direction: 'receive',
-                  transport: transfer.transport,
-                  status: 'done',
-                  fileName: transfer.fileName,
-                  fileSize: transfer.fileSize,
-                  bytes: transfer.bytes,
-                  mime: transfer.mime,
-                  peerName: transfer.peerName,
-                  uri: transfer.uri,
-                  path: transfer.path,
-                  timestamp: transfer.timestamp,
-                })
-              }
-            >
-              Открыть
+        {offered ? (
+          <div className="offer-actions">
+            <button type="button" className="btn btn-text btn-sm" onClick={() => void boom.respondOffer(transfer.id, false)}>
+              Отклонить
             </button>
-          )}
-        </span>
+            <button type="button" className="btn btn-filled btn-sm" onClick={() => void boom.respondOffer(transfer.id, true)}>
+              <Icon name="download" />
+              Принять
+            </button>
+          </div>
+        ) : (
+          <span>
+            {transfer.status === 'progress' && (
+              <>
+                {transfer.speed > 0 ? formatSpeed(transfer.speed) : 'Передача…'}
+                {eta ? ` · осталось ${eta}` : ''}
+              </>
+            )}
+            {transfer.status === 'done' && isReceive && transfer.uri && (
+              <button
+                type="button"
+                className="transfer-open-btn"
+                onClick={() =>
+                  void boom.openEntry({
+                    id: transfer.id,
+                    direction: 'receive',
+                    transport: transfer.transport,
+                    status: 'done',
+                    fileName: transfer.fileName,
+                    fileSize: transfer.fileSize,
+                    bytes: transfer.bytes,
+                    mime: transfer.mime,
+                    peerName: transfer.peerName,
+                    uri: transfer.uri,
+                    path: transfer.path,
+                    timestamp: transfer.timestamp,
+                  })
+                }
+              >
+                Открыть
+              </button>
+            )}
+          </span>
+        )}
       </div>
     </article>
   );
@@ -269,7 +288,7 @@ function TransferCard({ transfer, boom }: { transfer: UiTransfer; boom: BoomShar
 function ActiveTransfersPanel({ boom }: { boom: BoomShareController }) {
   const { activeTransfers } = boom;
   if (activeTransfers.length === 0) return null;
-  const inProgress = activeTransfers.filter((t) => t.status === 'queued' || t.status === 'started' || t.status === 'progress').length;
+  const inProgress = activeTransfers.filter((t) => t.status === 'offered' || t.status === 'queued' || t.status === 'started' || t.status === 'progress').length;
   return (
     <section className="transfers-section" aria-live="polite">
       <div className="section-head">
@@ -617,6 +636,34 @@ function ManualConnectDialog({ open, onClose, boom }: { open: boolean; onClose: 
             </button>
           </div>
         </form>
+      </div>
+    </div>
+  );
+}
+
+export function IncomingOfferDialog({ boom }: { boom: BoomShareController }) {
+  const offer = boom.offeredTransfers[0];
+  if (!offer) return null;
+  return (
+    <div className="dialog-scrim" role="presentation">
+      <div className="dialog dialog-small" role="alertdialog" aria-modal="true" aria-labelledby="offer-title">
+        <div className="dialog-head">
+          <span className="dialog-icon"><Icon name="download" /></span>
+          <div>
+            <h2 id="offer-title">Принять файл?</h2>
+            <p>{offer.fileName}</p>
+          </div>
+        </div>
+        <p className="offer-meta">{formatBytes(offer.fileSize)} · от {offer.peerName}</p>
+        <div className="dialog-actions">
+          <button type="button" className="btn btn-text" onClick={() => void boom.respondOffer(offer.id, false)}>
+            Отклонить
+          </button>
+          <button type="button" className="btn btn-filled" onClick={() => void boom.respondOffer(offer.id, true)}>
+            <Icon name="download" />
+            Принять
+          </button>
+        </div>
       </div>
     </div>
   );

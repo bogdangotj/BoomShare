@@ -42,13 +42,15 @@ import type {
 } from '../types';
 
 const STATUS_RANK: Record<TransferStatus, number> = {
-  queued: 0,
-  started: 1,
-  progress: 2,
-  done: 3,
-  error: 3,
-  cancelled: 3,
+  offered: 0,
+  queued: 1,
+  started: 2,
+  progress: 3,
+  done: 4,
+  error: 4,
+  cancelled: 4,
 };
+const TERMINAL_RANK = STATUS_RANK.done;
 
 function errorCode(error: unknown): string {
   if (error && typeof error === 'object' && 'code' in error) {
@@ -223,7 +225,7 @@ export function useBoomShare() {
   }, []);
 
   const openReceived = useCallback(
-    async (params: { uri?: string; path?: string; mime?: string }) => {
+    async (params: { uri?: string; path?: string; mime?: string; name?: string }) => {
       try {
         await bridge.openFile(params);
       } catch (error) {
@@ -241,7 +243,7 @@ export function useBoomShare() {
       const previousStatus = statusRankRef.current.get(raw.id);
       const previousRank = previousStatus === undefined ? -1 : STATUS_RANK[previousStatus];
       if (rank < previousRank) return;
-      if (rank === 3 && previousRank === 3) return;
+      if (rank >= TERMINAL_RANK && previousRank >= TERMINAL_RANK) return;
       statusRankRef.current.set(raw.id, raw.status);
 
       const now = Date.now();
@@ -274,26 +276,26 @@ export function useBoomShare() {
         return { ...prev, [event.id]: next };
       });
 
-      if (rank === 3) {
+      if (rank >= TERMINAL_RANK) {
         cancelledRef.current.delete(event.id);
-        if (event.status === 'cancelled' && previousStatus === undefined && raw.error === undefined && event.bytes === 0) {
-          // Queued item cancelled before it started: no native work exists.
+        const wasOffer = previousStatus === 'offered';
+        if (!(wasOffer && event.status === 'cancelled')) {
+          addHistoryEntry({
+            id: event.id,
+            direction: event.direction,
+            transport: event.transport,
+            status: event.status,
+            fileName: event.fileName,
+            fileSize: event.fileSize,
+            bytes: event.bytes,
+            mime: event.mime,
+            peerName: event.peerName,
+            uri: event.uri,
+            path: event.path,
+            error: event.error,
+            timestamp,
+          });
         }
-        addHistoryEntry({
-          id: event.id,
-          direction: event.direction,
-          transport: event.transport,
-          status: event.status,
-          fileName: event.fileName,
-          fileSize: event.fileSize,
-          bytes: event.bytes,
-          mime: event.mime,
-          peerName: event.peerName,
-          uri: event.uri,
-          path: event.path,
-          error: event.error,
-          timestamp,
-        });
         removeTransferLater(event.id, event.status === 'error' ? 16000 : 7000);
 
         if (event.status === 'done') {
@@ -303,7 +305,7 @@ export function useBoomShare() {
               event.uri || event.path ? 'Открыть' : undefined,
               event.uri || event.path
                 ? () => {
-                    void openReceived({ uri: event.uri, path: event.path, mime: event.mime });
+                    void openReceived({ uri: event.uri, path: event.path, mime: event.mime, name: event.fileName });
                   }
                 : undefined,
             );
@@ -312,7 +314,11 @@ export function useBoomShare() {
           const prefix = event.direction === 'receive' ? 'Ошибка приёма' : 'Ошибка отправки';
           showSnackbar(`${prefix}: ${friendlyTransferError(event.error)}`, undefined, undefined, 'error');
         } else if (event.status === 'cancelled') {
-          showSnackbar(`Передача «${event.fileName}» отменена`);
+          if (wasOffer) {
+            showSnackbar(event.error ? `«${event.fileName}»: ${event.error}` : 'Входящий файл отклонён');
+          } else {
+            showSnackbar(`Передача «${event.fileName}» отменена`);
+          }
         }
       }
     },
@@ -461,32 +467,11 @@ export function useBoomShare() {
         }
 
         const name = currentName();
-        if (settingsRef.current.receiveOn && !result.receiveRunning) {
-          try {
-            const started = await bridge.startReceive(name);
-            if (!disposed) {
-              setNetwork((prev) => ({
-                ...prev,
-                ...started.network,
-                ips: started.network.ips?.length ? started.network.ips : prev.ips,
-                downloadDir: started.network.downloadDir ?? prev.downloadDir,
-              }));
-              setReceiveRunning(started.running);
-              if (started.error) showSnackbar(started.error, undefined, undefined, 'error');
-            }
-          } catch (error) {
-            if (!disposed) {
-              setReceiveRunning(false);
-              updateSettings({ receiveOn: false });
-              const code = errorCode(error);
-              if (code === 'PERMISSION_DENIED' || code === 'LOCAL_NETWORK_PERMISSION') {
-                showSnackbar('Разрешите доступ к локальной сети, чтобы принимать файлы.', undefined, undefined, 'error');
-              } else {
-                showSnackbar(humanError(error, 'Не удалось включить приём файлов.'), undefined, undefined, 'error');
-              }
-            }
-          }
-        } else if (result.receiveRunning) {
+        if (!result.receiveRunning && settingsRef.current.receiveOn) {
+          // Receiving is not restarted on launch: the user turns it on explicitly.
+          updateSettings({ receiveOn: false });
+        }
+        if (result.receiveRunning) {
           void bridge.setDeviceName(name).catch(() => {});
         }
         if (!disposed) setReady(true);
@@ -834,13 +819,13 @@ export function useBoomShare() {
             await bridge.sendFiles({ batchId, peer, senderName, items: [item] });
             if (cancelledRef.current.has(item.id)) {
               finishTransferLocally(item, peer, 'cancelled');
-            } else if ((STATUS_RANK[statusRankRef.current.get(item.id) ?? 'queued'] ?? 0) < 3) {
+            } else if ((STATUS_RANK[statusRankRef.current.get(item.id) ?? 'queued'] ?? 0) < TERMINAL_RANK) {
               finishTransferLocally(item, peer, 'error', 'Передача прервалась.');
             }
           } catch (error) {
             if (cancelledRef.current.has(item.id)) {
               finishTransferLocally(item, peer, 'cancelled');
-            } else if ((STATUS_RANK[statusRankRef.current.get(item.id) ?? 'queued'] ?? 0) < 3) {
+            } else if ((STATUS_RANK[statusRankRef.current.get(item.id) ?? 'queued'] ?? 0) < TERMINAL_RANK) {
               const code = errorCode(error);
               let message = humanError(error, 'Не удалось отправить файл.');
               if (code === 'PERMISSION_DENIED' || code === 'LOCAL_NETWORK_PERMISSION') {
@@ -896,7 +881,7 @@ export function useBoomShare() {
       const transfer = transfersRef.current[id];
       if (!transfer) return;
       const rank = STATUS_RANK[transfer.status];
-      if (rank === 3) return;
+      if (rank >= TERMINAL_RANK) return;
       cancelledRef.current.add(id);
       if (transfer.status === 'queued') {
         finishTransferLocally(
@@ -984,9 +969,20 @@ export function useBoomShare() {
         showSnackbar('Файл больше недоступен по этому пути.');
         return;
       }
-      await openReceived({ uri: entry.uri, path: entry.path, mime: entry.mime });
+      await openReceived({ uri: entry.uri, path: entry.path, mime: entry.mime, name: entry.fileName });
     },
     [openReceived, showSnackbar],
+  );
+
+  const respondOffer = useCallback(
+    async (id: string, accept: boolean) => {
+      try {
+        await bridge.respondOffer(id, accept);
+      } catch (error) {
+        showSnackbar(humanError(error, 'Не удалось ответить на входящий файл.'), undefined, undefined, 'error');
+      }
+    },
+    [bridge, showSnackbar],
   );
 
   const revealEntry = useCallback(
@@ -1045,7 +1041,7 @@ export function useBoomShare() {
       setUpdateBusy(true);
       setUpdateError(null);
       try {
-        const current = infoRef.current?.appVersion || '1.1.1';
+        const current = infoRef.current?.appVersion || '1.2.0';
         const result = await bridge.checkUpdate(current);
         setUpdateInfo(result);
         if (manual) {
@@ -1110,11 +1106,16 @@ export function useBoomShare() {
   const activeTransfers = useMemo(
     () =>
       Object.values(transfers).sort((a, b) => {
-        const aActive = STATUS_RANK[a.status] < 3 ? 0 : 1;
-        const bActive = STATUS_RANK[b.status] < 3 ? 0 : 1;
+        const aActive = STATUS_RANK[a.status] < TERMINAL_RANK ? 0 : 1;
+        const bActive = STATUS_RANK[b.status] < TERMINAL_RANK ? 0 : 1;
         if (aActive !== bActive) return aActive - bActive;
         return a.startedAt - b.startedAt;
       }),
+    [transfers],
+  );
+
+  const offeredTransfers = useMemo(
+    () => Object.values(transfers).filter((t) => t.status === 'offered').sort((a, b) => a.timestamp - b.timestamp),
     [transfers],
   );
 
@@ -1152,6 +1153,8 @@ export function useBoomShare() {
     selectedTotalSize,
     picking,
     activeTransfers,
+    offeredTransfers,
+    respondOffer,
     snackbar,
     dismissSnackbar,
     showSnackbar,

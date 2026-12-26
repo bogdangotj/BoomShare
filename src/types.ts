@@ -26,7 +26,7 @@ export interface Peer {
   paired?: boolean;
 }
 
-export type TransferStatus = 'queued' | 'started' | 'progress' | 'done' | 'error' | 'cancelled';
+export type TransferStatus = 'offered' | 'queued' | 'started' | 'progress' | 'done' | 'error' | 'cancelled';
 
 export interface TransferEvent {
   id: string;
@@ -131,6 +131,7 @@ export interface OpenFileParams {
   uri?: string;
   path?: string;
   mime?: string;
+  name?: string;
 }
 
 export interface Capabilities {

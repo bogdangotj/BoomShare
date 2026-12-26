@@ -40,6 +40,7 @@ interface AndroidPlugin {
   downloadUpdate(options: { url: string; fileName: string }): Promise<{ id: number }>;
   getLatestRelease(): Promise<{ tag: string; version: string; url: string }>;
   openFile(options: OpenFileParams): Promise<void>;
+  respondOffer(options: { id: string; accept: boolean }): Promise<{ ok: boolean }>;
   openFolder(options?: { path?: string }): Promise<void>;
   chooseFolder(): Promise<{ path: string | null }>;
   addListener(eventName: string, listenerFunc: (data: never) => void): Promise<PluginListenerHandle>;
@@ -105,6 +106,7 @@ export interface BoomBridge {
   openHotspotSettings(): Promise<void>;
   openAppSettings(): Promise<void>;
   openFile(params: OpenFileParams): Promise<void>;
+  respondOffer(id: string, accept: boolean): Promise<void>;
   openFolder(path?: string): Promise<void>;
   revealInFolder(path: string): Promise<void>;
   chooseFolder(): Promise<string | null>;
@@ -208,6 +210,7 @@ function createWebBridge(): BoomBridge {
     async openFile() {
       unsupported();
     },
+    async respondOffer() {},
     async openFolder() {
       unsupported();
     },
@@ -291,6 +294,9 @@ function createAndroidBridge(plugin: AndroidPlugin): BoomBridge {
     openHotspotSettings: () => plugin.openHotspotSettings(),
     openAppSettings: () => plugin.openAppSettings(),
     openFile: (params) => plugin.openFile(params),
+    async respondOffer(id, accept) {
+      await plugin.respondOffer({ id, accept });
+    },
     openFolder: (path) => plugin.openFolder(path ? { path } : {}),
     async revealInFolder() {
       // Android opens files through content URIs; there is no portable "show in folder" intent.
@@ -361,6 +367,7 @@ function createDesktopBridge(api: DesktopBridgeApi): BoomBridge {
     openHotspotSettings: () => api.openHotspotSettings(),
     openAppSettings: () => api.openAppSettings(),
     openFile: (params) => api.openFile(params),
+    async respondOffer() {},
     openFolder: (path) => api.openFolder(path ? { path } : {}),
     revealInFolder: (path) => api.revealInFolder({ path }),
     async chooseFolder() {

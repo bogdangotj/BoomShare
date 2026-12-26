@@ -4,7 +4,7 @@ import { Icon } from './Icon';
 
 export function HelpScreen({ boom }: { boom: BoomShareController }) {
   const platform = boom.info?.platform ?? boom.bridgeKind;
-  const version = boom.info?.appVersion ?? '1.1.1';
+  const version = boom.info?.appVersion ?? '1.2.0';
   const { updateInfo, updateBusy, updateError } = boom;
   const isWindows = platform === 'windows' || platform === 'web';
 
@@ -21,6 +21,7 @@ export function HelpScreen({ boom }: { boom: BoomShareController }) {
             <li>Нажмите «Отправить файлы» и выберите файлы.</li>
             <li>Включите приём на втором устройстве.</li>
             <li>Выберите устройство в списке «Рядом».</li>
+            <li>Нажмите «Принять» на втором устройстве.</li>
           </ol>
         </section>
 
@@ -74,7 +75,7 @@ export function HelpScreen({ boom }: { boom: BoomShareController }) {
           <h2 className="section-title">Файлы и разрешения</h2>
           <p className="help-text">
             {platform === 'android'
-              ? 'Принятые файлы сохраняются в «Загрузки › BoomShare».'
+              ? 'Принятые файлы сохраняются в «Загрузки › BoomShare». Открыть файл можно из истории или из карточки передачи.'
               : 'Принятые файлы сохраняются в папку из настроек.'}
           </p>
           {platform === 'android' && (

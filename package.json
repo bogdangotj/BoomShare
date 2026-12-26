@@ -1,9 +1,9 @@
 {
   "name": "boomshare",
-  "version": "1.1.1",
+  "version": "1.2.0",
   "private": true,
   "description": "BoomShare — быстрый обмен файлами по Wi‑Fi, точке доступа и Bluetooth",
-  "author": "BoomShare",
+  "author": "Kostyl Studios",
   "repository": {
     "type": "git",
     "url": "https://github.com/bogdangotj/BoomShare.git"

@@ -15,7 +15,7 @@ const ITEMS: { id: Screen; label: string; icon: string; activeIcon: string }[] =
 ];
 
 function useActiveCount(boom: BoomShareController): number {
-  return boom.activeTransfers.filter((t) => t.status === 'queued' || t.status === 'started' || t.status === 'progress').length;
+  return boom.activeTransfers.filter((t) => t.status === 'offered' || t.status === 'queued' || t.status === 'started' || t.status === 'progress').length;
 }
 
 export function SideRail({ boom }: NavigationProps) {

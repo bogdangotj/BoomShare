@@ -15,6 +15,7 @@ import android.os.IBinder;
 
 import androidx.annotation.Nullable;
 import androidx.core.app.NotificationCompat;
+import androidx.core.app.ServiceCompat;
 
 /**
  * Keeps the receive server alive while the app is in the background.
@@ -78,17 +79,43 @@ public class BoomShareService extends Service {
             }
         }
 
-        startAsForeground();
-        startServerIfNeeded();
+        try {
+            if (!startAsForeground()) {
+                lastError = "Система не разрешила фоновый приём файлов.";
+                receiveRunning = false;
+                BoomSharePlugin.emitReceiveState(false, null, lastError);
+                stopSelf();
+                return START_NOT_STICKY;
+            }
+            startServerIfNeeded();
+        } catch (Throwable error) {
+            lastError = "Не удалось включить приём: " + (error.getMessage() != null ? error.getMessage() : "ошибка");
+            receiveRunning = false;
+            activeServer = null;
+            BoomSharePlugin.emitReceiveState(false, null, lastError);
+            stopSelf();
+        }
         return START_STICKY;
     }
 
-    private void startAsForeground() {
+    private boolean startAsForeground() {
         Notification notification = buildNotification();
-        if (Build.VERSION.SDK_INT >= 29) {
-            startForeground(NOTIFICATION_ID, notification, ServiceInfo.FOREGROUND_SERVICE_TYPE_CONNECTED_DEVICE);
-        } else {
+        if (Build.VERSION.SDK_INT < 29) {
             startForeground(NOTIFICATION_ID, notification);
+            return true;
+        }
+        try {
+            ServiceCompat.startForeground(this, NOTIFICATION_ID, notification, ServiceInfo.FOREGROUND_SERVICE_TYPE_CONNECTED_DEVICE);
+            return true;
+        } catch (Exception connectedDeviceError) {
+            // Some Android builds reject the connectedDevice type when Bluetooth permission is not granted.
+            try {
+                ServiceCompat.startForeground(this, NOTIFICATION_ID, notification, ServiceInfo.FOREGROUND_SERVICE_TYPE_SPECIAL_USE);
+                return true;
+            } catch (Exception specialUseError) {
+                lastError = "Не удалось включить приём: " + (specialUseError.getMessage() != null ? specialUseError.getMessage() : "ошибка");
+                return false;
+            }
         }
     }
 

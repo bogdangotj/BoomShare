@@ -70,7 +70,7 @@ export function SettingsScreen({ boom }: { boom: BoomShareController }) {
     updateSettings({ seedColor: value, useDynamicColor: false });
   };
 
-  const version = `Версия ${info?.appVersion || '1.1.1'}`;
+  const version = `Версия ${info?.appVersion || '1.2.0'}`;
 
   return (
     <div className="page settings-page">
@@ -253,6 +253,7 @@ export function SettingsScreen({ boom }: { boom: BoomShareController }) {
             <div>
               <h2 className="about-name">BoomShare</h2>
               <p className="about-version">{version}</p>
+              <p className="about-copyright">© 2026 Kostyl Studios</p>
             </div>
           </div>
           <div className="settings-actions">

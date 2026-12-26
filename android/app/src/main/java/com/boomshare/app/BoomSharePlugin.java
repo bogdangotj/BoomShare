@@ -14,6 +14,7 @@ import android.content.IntentFilter;
 import android.content.SharedPreferences;
 import android.content.pm.PackageInfo;
 import android.content.pm.PackageManager;
+import android.content.pm.ResolveInfo;
 import android.content.res.AssetFileDescriptor;
 import android.database.Cursor;
 import android.net.Uri;
@@ -207,14 +208,14 @@ public class BoomSharePlugin extends Plugin {
     // ------------------------------------------------------ Shared helpers
 
     public static String getAppVersion(Context context) {
-        if (context == null) return "1.1.1";
+        if (context == null) return "1.2.0";
         try {
             PackageInfo info = context.getPackageManager().getPackageInfo(context.getPackageName(), 0);
             if (info.versionName != null && !info.versionName.isEmpty()) return info.versionName;
         } catch (Exception ignored) {
             // Fall back to the bundled version.
         }
-        return "1.1.1";
+        return "1.2.0";
     }
 
     public static String getDefaultDeviceName() {
@@ -793,6 +794,17 @@ public class BoomSharePlugin extends Plugin {
         call.resolve();
     }
 
+    @PluginMethod
+    public void respondOffer(PluginCall call) {
+        String id = call.getString("id");
+        Boolean accept = call.getBoolean("accept");
+        TransferServer server = BoomShareService.getActiveServer();
+        boolean handled = id != null && !id.isEmpty() && server != null && server.respondToOffer(id, Boolean.TRUE.equals(accept));
+        JSObject result = new JSObject();
+        result.put("ok", handled);
+        call.resolve(result);
+    }
+
     private void emitTransfer(String id, String batchId, String direction, String transport, String status, String fileName, long fileSize, long bytes, String mime, String peerName, String host, String error, String uri, String path) {
         JSONObject event = new JSONObject();
         try {
@@ -847,7 +859,7 @@ public class BoomSharePlugin extends Plugin {
             activeOutgoing.put(id, socket);
             socket.connect(new InetSocketAddress(host, port), 8000);
             if (cancelledOutgoing.containsKey(id)) throw new IOException("cancelled");
-            socket.setSoTimeout(30000);
+            socket.setSoTimeout(150000);
             socket.setTcpNoDelay(true);
             out = new BufferedOutputStream(socket.getOutputStream(), 128 * 1024);
 
@@ -1001,6 +1013,7 @@ public class BoomSharePlugin extends Plugin {
             String ack = readLine(in, 64);
             String ackText = ack != null ? ack.trim() : "";
             if (!"OK".equals(ackText)) {
+                if ("DENIED".equals(ackText)) throw new IOException("Файл отклонён.");
                 if (ackText.startsWith("ERR")) throw new IOException("Устройство не смогло сохранить файл.");
                 throw new IOException("Соединение прервано.");
             }
@@ -1039,6 +1052,7 @@ public class BoomSharePlugin extends Plugin {
         if (message == null || message.isEmpty()) return "Не удалось передать файл.";
         if (message.contains("EPERM") || message.contains("Permission denied")) return "Нет доступа к сети или файлу.";
         if (message.contains("ENOSPC") || message.contains("No space")) return "На устройстве недостаточно места.";
+        if (message.contains("Broken pipe") || message.contains("Connection reset") || message.contains("Socket closed")) return "Устройство закрыло соединение.";
         return message;
     }
 
@@ -1136,32 +1150,128 @@ public class BoomSharePlugin extends Plugin {
         String uriString = call.getString("uri");
         String path = call.getString("path");
         String mime = call.getString("mime");
+        String name = call.getString("name");
         Context ctx = getContext();
         if (ctx == null) {
             call.reject("Приложение недоступно.", "NO_CONTEXT");
             return;
         }
         try {
-            if ((uriString == null || uriString.isEmpty()) && path != null && !path.isEmpty()) {
-                uriString = FileProvider.getUriForFile(ctx, ctx.getPackageName() + ".fileprovider", new File(path)).toString();
+            Uri uri = null;
+            if (uriString != null && !uriString.isEmpty()) {
+                uri = Uri.parse(uriString);
+            } else if (path != null && !path.isEmpty()) {
+                uri = FileProvider.getUriForFile(ctx, ctx.getPackageName() + ".fileprovider", new File(path));
             }
-            if (uriString == null || uriString.isEmpty()) {
+            if (uri == null) {
                 call.reject("Файл недоступен.", "NOT_FOUND");
                 return;
             }
-            Uri uri = Uri.parse(uriString);
-            if (mime == null || mime.isEmpty() || "*/*".equals(mime) || "application/octet-stream".equals(mime)) {
-                String detected = ctx.getContentResolver().getType(uri);
-                if (detected != null && !detected.isEmpty()) mime = detected;
+            String displayName = null;
+            long size = -1;
+            try (Cursor cursor = ctx.getContentResolver().query(uri, new String[] {OpenableColumns.DISPLAY_NAME, OpenableColumns.SIZE}, null, null, null)) {
+                if (cursor != null && cursor.moveToFirst()) {
+                    int nameIndex = cursor.getColumnIndex(OpenableColumns.DISPLAY_NAME);
+                    int sizeIndex = cursor.getColumnIndex(OpenableColumns.SIZE);
+                    if (nameIndex >= 0 && !cursor.isNull(nameIndex)) displayName = cursor.getString(nameIndex);
+                    if (sizeIndex >= 0 && !cursor.isNull(sizeIndex)) size = cursor.getLong(sizeIndex);
+                }
+            } catch (Exception ignored) {
+                // Some providers do not expose metadata.
             }
-            if (mime == null || mime.isEmpty()) mime = "*/*";
-            Intent intent = new Intent(Intent.ACTION_VIEW);
-            intent.setDataAndType(uri, mime);
-            intent.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION | Intent.FLAG_ACTIVITY_NEW_TASK);
-            ctx.startActivity(intent);
-            call.resolve();
+            if (displayName == null || displayName.isEmpty()) displayName = name != null && !name.isEmpty() ? name : uri.getLastPathSegment();
+            if (displayName == null || displayName.isEmpty()) displayName = "file";
+            displayName = TransferServer.sanitizeFileName(displayName);
+
+            String resolvedMime = mime != null ? mime : "";
+            if (resolvedMime.isEmpty() || "*/*".equals(resolvedMime) || "application/octet-stream".equals(resolvedMime)) {
+                String detected = null;
+                try {
+                    detected = ctx.getContentResolver().getType(uri);
+                } catch (Exception ignored) {
+                    detected = null;
+                }
+                if (detected != null && !detected.isEmpty() && !"application/octet-stream".equals(detected)) resolvedMime = detected;
+            }
+            if (resolvedMime.isEmpty() || "*/*".equals(resolvedMime) || "application/octet-stream".equals(resolvedMime)) {
+                resolvedMime = guessMime(displayName);
+            }
+            if (resolvedMime == null || resolvedMime.isEmpty()) resolvedMime = "*/*";
+
+            boolean mediaProvider = uri.getAuthority() != null && uri.getAuthority().startsWith("media");
+            boolean large = size > 64L * 1024 * 1024;
+            if (mediaProvider && !large) {
+                // MediaStore downloads are not always readable by other apps; share a private copy instead.
+                Uri shared = copyToCacheForSharing(ctx, uri, displayName);
+                if (shared != null) {
+                    launchView(ctx, shared, resolvedMime, displayName);
+                    call.resolve();
+                    return;
+                }
+            }
+            try {
+                launchView(ctx, uri, resolvedMime, displayName);
+                call.resolve();
+            } catch (Exception first) {
+                Uri shared = copyToCacheForSharing(ctx, uri, displayName);
+                if (shared == null) throw first;
+                launchView(ctx, shared, resolvedMime, displayName);
+                call.resolve();
+            }
         } catch (Exception error) {
-            call.reject("Не удалось открыть файл: " + (error.getMessage() != null ? error.getMessage() : "нет подходящего приложения"), "OPEN_FAILED");
+            call.reject("Не удалось открыть файл: " + (error.getMessage() != null && !error.getMessage().isEmpty() ? error.getMessage() : "нет подходящего приложения"), "OPEN_FAILED");
+        }
+    }
+
+    private void launchView(Context ctx, Uri uri, String mime, String name) throws IOException {
+        Intent intent = new Intent(Intent.ACTION_VIEW);
+        intent.setDataAndType(uri, mime);
+        intent.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION | Intent.FLAG_ACTIVITY_NEW_TASK);
+        List<ResolveInfo> handlers = ctx.getPackageManager().queryIntentActivities(intent, PackageManager.MATCH_DEFAULT_ONLY);
+        if (handlers == null || handlers.isEmpty()) {
+            throw new IOException("нет приложения для этого типа файлов");
+        }
+        for (ResolveInfo info : handlers) {
+            if (info.activityInfo == null || info.activityInfo.packageName == null) continue;
+            try {
+                ctx.grantUriPermission(info.activityInfo.packageName, uri, Intent.FLAG_GRANT_READ_URI_PERMISSION);
+            } catch (Exception ignored) {
+                // The intent flag still grants read access.
+            }
+        }
+        try {
+            ctx.startActivity(intent);
+        } catch (SecurityException error) {
+            throw new IOException(error.getMessage() != null ? error.getMessage() : "нет доступа к файлу");
+        }
+    }
+
+    private Uri copyToCacheForSharing(Context ctx, Uri source, String displayName) {
+        File dir = new File(ctx.getCacheDir(), "opened");
+        try {
+            if (!dir.exists() && !dir.mkdirs()) return null;
+            long cutoff = System.currentTimeMillis() - 24L * 60L * 60L * 1000L;
+            File[] old = dir.listFiles();
+            if (old != null) {
+                for (File item : old) {
+                    if (item.isFile() && item.lastModified() < cutoff) {
+                        //noinspection ResultOfMethodCallIgnored
+                        item.delete();
+                    }
+                }
+            }
+            File target = new File(dir, displayName);
+            try (InputStream in = ctx.getContentResolver().openInputStream(source)) {
+                if (in == null) return null;
+                try (OutputStream out = new java.io.FileOutputStream(target)) {
+                    byte[] buffer = new byte[64 * 1024];
+                    int read;
+                    while ((read = in.read(buffer)) != -1) out.write(buffer, 0, read);
+                }
+            }
+            return FileProvider.getUriForFile(ctx, ctx.getPackageName() + ".fileprovider", target);
+        } catch (Exception ignored) {
+            return null;
         }
     }
 

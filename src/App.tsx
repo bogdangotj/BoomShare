@@ -2,7 +2,7 @@ import { useEffect } from 'react';
 import { BottomNav, MobileTopBar, SideRail, Snackbar } from './components/Navigation';
 import { HelpScreen } from './components/HelpScreen';
 import { HistoryScreen } from './components/HistoryScreen';
-import { HomeScreen } from './components/HomeScreen';
+import { HomeScreen, IncomingOfferDialog } from './components/HomeScreen';
 import { SettingsScreen } from './components/SettingsScreen';
 import { useBoomShare } from './hooks/useBoomShare';
 
@@ -29,6 +29,7 @@ export default function App() {
         </main>
       </div>
       <BottomNav boom={boom} />
+      <IncomingOfferDialog boom={boom} />
       <Snackbar boom={boom} />
     </div>
   );
