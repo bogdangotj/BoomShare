@@ -1045,7 +1045,7 @@ export function useBoomShare() {
       setUpdateBusy(true);
       setUpdateError(null);
       try {
-        const current = infoRef.current?.appVersion || '1.1.0';
+        const current = infoRef.current?.appVersion || '1.1.1';
         const result = await bridge.checkUpdate(current);
         setUpdateInfo(result);
         if (manual) {

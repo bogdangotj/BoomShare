@@ -4,7 +4,7 @@ import { Icon } from './Icon';
 
 export function HelpScreen({ boom }: { boom: BoomShareController }) {
   const platform = boom.info?.platform ?? boom.bridgeKind;
-  const version = boom.info?.appVersion ?? '1.1.0';
+  const version = boom.info?.appVersion ?? '1.1.1';
   const { updateInfo, updateBusy, updateError } = boom;
   const isWindows = platform === 'windows' || platform === 'web';
 

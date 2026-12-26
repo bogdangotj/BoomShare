@@ -52,6 +52,8 @@ import java.io.InputStream;
 import java.io.OutputStream;
 import java.net.ConnectException;
 import java.net.DatagramPacket;
+import java.net.HttpURLConnection;
+import java.net.URL;
 import java.net.DatagramSocket;
 import java.net.Inet4Address;
 import java.net.InetAddress;
@@ -72,6 +74,8 @@ import java.util.Map;
 import java.util.Set;
 import java.util.UUID;
 import java.util.concurrent.ConcurrentHashMap;
+import java.util.regex.Matcher;
+import java.util.regex.Pattern;
 
 @CapacitorPlugin(
     name = "BoomShare",
@@ -203,14 +207,14 @@ public class BoomSharePlugin extends Plugin {
     // ------------------------------------------------------ Shared helpers
 
     public static String getAppVersion(Context context) {
-        if (context == null) return "1.1.0";
+        if (context == null) return "1.1.1";
         try {
             PackageInfo info = context.getPackageManager().getPackageInfo(context.getPackageName(), 0);
             if (info.versionName != null && !info.versionName.isEmpty()) return info.versionName;
         } catch (Exception ignored) {
             // Fall back to the bundled version.
         }
-        return "1.1.0";
+        return "1.1.1";
     }
 
     public static String getDefaultDeviceName() {
@@ -1196,6 +1200,47 @@ public class BoomSharePlugin extends Plugin {
             }
         }
         call.resolve();
+    }
+
+    @PluginMethod
+    public void getLatestRelease(final PluginCall call) {
+        new Thread(() -> {
+            HttpURLConnection connection = null;
+            try {
+                URL url = new URL("https://github.com/bogdangotj/BoomShare/releases/latest");
+                connection = (HttpURLConnection) url.openConnection();
+                connection.setInstanceFollowRedirects(true);
+                connection.setConnectTimeout(10000);
+                connection.setReadTimeout(10000);
+                connection.setRequestProperty("User-Agent", "BoomShare");
+                connection.setRequestMethod("GET");
+                int code = connection.getResponseCode();
+                String finalUrl = connection.getURL() != null ? connection.getURL().toString() : "";
+                if (code >= 400) throw new IOException("GitHub ответил ошибкой " + code + ".");
+                StringBuilder html = new StringBuilder();
+                try (InputStream stream = connection.getInputStream()) {
+                    byte[] chunk = new byte[8192];
+                    int read;
+                    while (html.length() < 512 * 1024 && (read = stream.read(chunk)) != -1) {
+                        html.append(new String(chunk, 0, read, StandardCharsets.UTF_8));
+                    }
+                }
+                Matcher matcher = Pattern.compile("/releases/tag/(v?\\d[^/?#\"\\s]*)").matcher(finalUrl + " " + html);
+                if (!matcher.find()) throw new IOException("Релизы пока не опубликованы.");
+                String tag = java.net.URLDecoder.decode(matcher.group(1), "UTF-8");
+                String version = tag.startsWith("v") || tag.startsWith("V") ? tag.substring(1) : tag;
+                JSObject result = new JSObject();
+                result.put("tag", tag);
+                result.put("version", version);
+                result.put("url", !finalUrl.isEmpty() && finalUrl.contains("/releases/tag/") ? finalUrl : "https://github.com/bogdangotj/BoomShare/releases/tag/" + tag);
+                call.resolve(result);
+            } catch (Exception error) {
+                String message = error.getMessage() != null && !error.getMessage().isEmpty() ? error.getMessage() : "Не удалось проверить обновления.";
+                call.reject(message, "UPDATE_CHECK_FAILED");
+            } finally {
+                if (connection != null) connection.disconnect();
+            }
+        }, "BoomShare-UpdateCheck").start();
     }
 
     @PluginMethod

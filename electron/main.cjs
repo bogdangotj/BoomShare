@@ -9,7 +9,7 @@ const { createBackend, guessMime } = require('./backend.cjs');
 const APP_ID = 'com.boomshare.app';
 const GITHUB_OWNER = 'bogdangotj';
 const GITHUB_REPO = 'BoomShare';
-const RELEASES_API_URL = `https://api.github.com/repos/${GITHUB_OWNER}/${GITHUB_REPO}/releases/latest`;
+const RELEASES_LATEST_URL = `https://github.com/${GITHUB_OWNER}/${GITHUB_REPO}/releases/latest`;
 
 function compareVersions(a, b) {
   const left = String(a || '').replace(/^v/i, '').split(/[.+-]/).map((part) => parseInt(part, 10) || 0);
@@ -22,24 +22,26 @@ function compareVersions(a, b) {
 }
 
 async function checkForUpdates(currentVersion) {
-  const response = await net.fetch(RELEASES_API_URL, {
-    headers: { Accept: 'application/vnd.github+json', 'User-Agent': 'BoomShare' },
-  });
+  // Uses the public redirect instead of the REST API: the API has a strict per-IP rate limit.
+  const response = await net.fetch(RELEASES_LATEST_URL, { headers: { 'User-Agent': 'BoomShare' } });
+  const finalUrl = response.url || '';
   if (!response.ok) {
     throw new Error(response.status === 404 ? 'Релизы пока не опубликованы.' : `GitHub ответил ошибкой ${response.status}.`);
   }
-  const release = await response.json();
-  const latestVersion = String(release.tag_name || release.name || '').replace(/^v/i, '');
-  const assets = Array.isArray(release.assets) ? release.assets : [];
-  const asset = assets.find((item) => typeof item.name === 'string' && item.name.toLowerCase().endsWith('.exe')) || null;
+  // Electron's net.fetch can hide the redirected URL, so also parse the page HTML.
+  const html = await response.text();
+  const match = finalUrl.match(/\/releases\/tag\/(v?\d[^/?#]*)/) || html.match(/\/releases\/tag\/(v?\d[^"?#\s/]*)/);
+  if (!match) throw new Error('Релизы пока не опубликованы.');
+  const tag = decodeURIComponent(match[1]);
+  const latestVersion = tag.replace(/^v/i, '');
   return {
     available: Boolean(latestVersion) && compareVersions(latestVersion, currentVersion) > 0,
     currentVersion,
     latestVersion: latestVersion || currentVersion,
-    url: release.html_url || `https://github.com/${GITHUB_OWNER}/${GITHUB_REPO}/releases`,
-    downloadUrl: asset && asset.browser_download_url ? asset.browser_download_url : undefined,
-    notes: typeof release.body === 'string' ? release.body : '',
-    publishedAt: release.published_at || undefined,
+    url: finalUrl || `https://github.com/${GITHUB_OWNER}/${GITHUB_REPO}/releases/tag/${encodeURIComponent(tag)}`,
+    downloadUrl: `https://github.com/${GITHUB_OWNER}/${GITHUB_REPO}/releases/download/${encodeURIComponent(tag)}/BoomShare-${latestVersion}-portable.exe`,
+    notes: '',
+    publishedAt: undefined,
   };
 }
 

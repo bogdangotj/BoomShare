@@ -14,7 +14,7 @@ import type {
   TransferEvent,
   UpdateInfo,
 } from '../types';
-import { checkGithubUpdate } from './updates';
+import { buildUpdateInfo, checkGithubUpdate, releaseAssetUrl } from './updates';
 
 interface AndroidPlugin {
   init(): Promise<InitResult>;
@@ -38,6 +38,7 @@ interface AndroidPlugin {
   openAppSettings(): Promise<void>;
   openUrl(options: { url: string }): Promise<void>;
   downloadUpdate(options: { url: string; fileName: string }): Promise<{ id: number }>;
+  getLatestRelease(): Promise<{ tag: string; version: string; url: string }>;
   openFile(options: OpenFileParams): Promise<void>;
   openFolder(options?: { path?: string }): Promise<void>;
   chooseFolder(): Promise<{ path: string | null }>;
@@ -298,7 +299,20 @@ function createAndroidBridge(plugin: AndroidPlugin): BoomBridge {
       const result = await plugin.chooseFolder();
       return result.path ?? null;
     },
-    checkUpdate: (currentVersion) => checkGithubUpdate(currentVersion, '.apk'),
+    async checkUpdate(currentVersion) {
+      try {
+        const latest = await plugin.getLatestRelease();
+        return buildUpdateInfo(
+          currentVersion,
+          latest.version,
+          latest.url,
+          releaseAssetUrl(latest.tag, `BoomShare-${latest.version}-release.apk`),
+        );
+      } catch {
+        // Fall back to the REST API if the redirect check is unavailable.
+        return checkGithubUpdate(currentVersion, '.apk');
+      }
+    },
     async installUpdate(info) {
       if (info.downloadUrl) {
         await plugin.downloadUpdate({ url: info.downloadUrl, fileName: `BoomShare-${info.latestVersion}.apk` });

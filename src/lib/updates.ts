@@ -22,6 +22,20 @@ export function isNewerVersion(latest: string, current: string): boolean {
   return false;
 }
 
+export function releaseAssetUrl(tag: string, fileName: string): string {
+  return `https://github.com/${GITHUB_OWNER}/${GITHUB_REPO}/releases/download/${encodeURIComponent(tag)}/${encodeURIComponent(fileName)}`;
+}
+
+export function buildUpdateInfo(currentVersion: string, latestVersion: string, url: string, downloadUrl?: string): UpdateInfo {
+  return {
+    available: Boolean(latestVersion) && isNewerVersion(latestVersion, currentVersion),
+    currentVersion,
+    latestVersion: latestVersion || currentVersion,
+    url,
+    downloadUrl,
+  };
+}
+
 /** Checks the latest GitHub release. `assetExt` picks the installable asset, e.g. ".apk". */
 export async function checkGithubUpdate(currentVersion: string, assetExt: string): Promise<UpdateInfo> {
   const controller = new AbortController();
