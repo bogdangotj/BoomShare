@@ -15,7 +15,7 @@
     "typecheck": "tsc --noEmit",
     "build": "tsc --noEmit && vite build",
     "electron:start": "npm run build && electron .",
-    "desktop:dist": "npm run build && electron-builder --win portable --x64",
+    "desktop:dist": "npm run build && electron-builder --win portable --x64 --publish never",
     "android:sync": "npm run build && cap sync android",
     "android:apk": "npm run android:sync && cd android && gradlew.bat assembleDebug",
     "android:release": "npm run android:sync && cd android && gradlew.bat assembleRelease"
