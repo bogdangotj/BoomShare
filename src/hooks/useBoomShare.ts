@@ -1063,13 +1063,21 @@ export function useBoomShare() {
 
   const installUpdate = useCallback(async () => {
     if (!updateInfo) return;
+    if (bridgeKind === 'android') showSnackbar('Загрузка обновления…');
     try {
       await bridge.installUpdate(updateInfo);
       if (bridgeKind === 'android') {
-        showSnackbar('Загрузка началась. Установите APK из уведомления.');
+        showSnackbar('Установщик открыт. Подтвердите установку.');
+      } else {
+        showSnackbar('Открыта страница обновления.');
       }
     } catch (error) {
-      showSnackbar(humanError(error, 'Не удалось начать обновление.'), undefined, undefined, 'error');
+      const code = errorCode(error);
+      if (code === 'INSTALL_PERMISSION_REQUIRED') {
+        showSnackbar('Разрешите установку приложений из этого источника в настройках, затем повторите обновление.', undefined, undefined, 'error');
+      } else {
+        showSnackbar(humanError(error, 'Не удалось обновить приложение.'), undefined, undefined, 'error');
+      }
     }
   }, [bridge, bridgeKind, showSnackbar, updateInfo]);
 

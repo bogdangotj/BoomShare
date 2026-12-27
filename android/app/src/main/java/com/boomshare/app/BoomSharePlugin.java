@@ -22,6 +22,8 @@ import android.os.Build;
 import android.os.Environment;
 import android.os.Handler;
 import android.os.Looper;
+import android.view.View;
+import android.webkit.WebView;
 import android.provider.OpenableColumns;
 import android.provider.Settings;
 
@@ -31,6 +33,7 @@ import androidx.core.content.FileProvider;
 
 import com.getcapacitor.JSArray;
 import com.getcapacitor.JSObject;
+import com.getcapacitor.Bridge;
 import com.getcapacitor.Plugin;
 import com.getcapacitor.PluginCall;
 import com.getcapacitor.PluginMethod;
@@ -208,7 +211,7 @@ public class BoomSharePlugin extends Plugin {
     // ------------------------------------------------------ Shared helpers
 
     public static String getAppVersion(Context context) {
-        if (context == null) return "1.2.0";
+        if (context == null) return "1.2.1";
         try {
             PackageInfo info = context.getPackageManager().getPackageInfo(context.getPackageName(), 0);
             if (info.versionName != null && !info.versionName.isEmpty()) return info.versionName;
@@ -495,7 +498,32 @@ public class BoomSharePlugin extends Plugin {
     private void notificationsCallback(PluginCall call) {
         // Let the permission dialog fully dismiss before starting the foreground service,
         // otherwise the WebView can stay black after the dialog closes.
-        mainHandler.postDelayed(() -> doStartReceive(call), 250);
+        restoreWebViewSoon();
+        mainHandler.postDelayed(() -> {
+            restoreWebViewSoon();
+            doStartReceive(call);
+        }, 300);
+        mainHandler.postDelayed(this::restoreWebViewSoon, 700);
+    }
+
+    private void restoreWebViewSoon() {
+        try {
+            Bridge bridge = getBridge();
+            WebView webView = bridge != null ? bridge.getWebView() : null;
+            if (webView == null) return;
+            webView.onResume();
+            webView.resumeTimers();
+            webView.setVisibility(View.VISIBLE);
+            webView.setAlpha(1f);
+            webView.requestLayout();
+            webView.invalidate();
+            webView.post(() -> {
+                webView.requestLayout();
+                webView.invalidate();
+            });
+        } catch (Exception ignored) {
+            // WebView recovery is best-effort.
+        }
     }
 
     // ----------------------------------------------------------- Receiving
@@ -1399,6 +1427,94 @@ public class BoomSharePlugin extends Plugin {
             JSObject result = new JSObject();
             result.put("id", downloadId);
             call.resolve(result);
+        } catch (Exception error) {
+            call.reject("Не удалось начать загрузку: " + (error.getMessage() != null ? error.getMessage() : "ошибка"), "DOWNLOAD_FAILED");
+        }
+    }
+
+    @PluginMethod
+    public void installUpdate(PluginCall call) {
+        String url = call.getString("url");
+        String rawName = call.getString("fileName");
+        Context ctx = getContext();
+        if (ctx == null || url == null || !url.startsWith("https://")) {
+            call.reject("Некорректная ссылка обновления.", "BAD_REQUEST");
+            return;
+        }
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+            if (!ctx.getPackageManager().canRequestPackageInstalls()) {
+                try {
+                    Intent settingsIntent = new Intent(Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES, Uri.parse("package:" + ctx.getPackageName()));
+                    settingsIntent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+                    ctx.startActivity(settingsIntent);
+                } catch (Exception ignored) {
+                    // Ignore.
+                }
+                call.reject("Разрешите установку приложений из этого источника, затем повторите обновление.", "INSTALL_PERMISSION_REQUIRED");
+                return;
+            }
+        }
+        String fileName = rawName != null && !rawName.isEmpty() ? rawName.replaceAll("[^A-Za-z0-9._-]", "_") : "BoomShare-update.apk";
+        if (!fileName.toLowerCase(Locale.ROOT).endsWith(".apk")) fileName = fileName + ".apk";
+        try {
+            DownloadManager manager = (DownloadManager) ctx.getSystemService(Context.DOWNLOAD_SERVICE);
+            if (manager == null) {
+                call.reject("Загрузка недоступна на этом устройстве.", "DOWNLOAD_FAILED");
+                return;
+            }
+            DownloadManager.Request request = new DownloadManager.Request(Uri.parse(url));
+            request.setTitle(fileName);
+            request.setDescription("Обновление BoomShare");
+            request.setMimeType("application/vnd.android.package-archive");
+            request.setNotificationVisibility(DownloadManager.Request.VISIBILITY_VISIBLE_NOTIFY_COMPLETED);
+            request.setDestinationInExternalPublicDir(Environment.DIRECTORY_DOWNLOADS, fileName);
+            long downloadId = manager.enqueue(request);
+
+            new Thread(() -> {
+                boolean success = false;
+                Uri contentUri = null;
+                for (int i = 0; i < 720; i++) {
+                    DownloadManager.Query query = new DownloadManager.Query().setFilterById(downloadId);
+                    Cursor cursor = null;
+                    try {
+                        cursor = manager.query(query);
+                        if (cursor != null && cursor.moveToFirst()) {
+                            int status = cursor.getInt(cursor.getColumnIndexOrThrow(DownloadManager.COLUMN_STATUS));
+                            if (status == DownloadManager.STATUS_SUCCESSFUL) {
+                                success = true;
+                                contentUri = manager.getUriForDownloadedFile(downloadId);
+                                break;
+                            }
+                            if (status == DownloadManager.STATUS_FAILED) {
+                                break;
+                            }
+                        }
+                    } catch (Exception ignored) {
+                        // Retry.
+                    } finally {
+                        if (cursor != null) cursor.close();
+                    }
+                    try {
+                        Thread.sleep(500);
+                    } catch (InterruptedException ignored) {
+                        Thread.currentThread().interrupt();
+                        break;
+                    }
+                }
+                if (!success || contentUri == null) {
+                    call.reject("Не удалось загрузить обновление.", "DOWNLOAD_FAILED");
+                    return;
+                }
+                try {
+                    Intent intent = new Intent(Intent.ACTION_VIEW);
+                    intent.setDataAndType(contentUri, "application/vnd.android.package-archive");
+                    intent.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION | Intent.FLAG_ACTIVITY_NEW_TASK);
+                    ctx.startActivity(intent);
+                    call.resolve();
+                } catch (Exception error) {
+                    call.reject("Не удалось открыть установщик: " + (error.getMessage() != null ? error.getMessage() : "ошибка"), "INSTALL_FAILED");
+                }
+            }, "BoomShare-InstallUpdate").start();
         } catch (Exception error) {
             call.reject("Не удалось начать загрузку: " + (error.getMessage() != null ? error.getMessage() : "ошибка"), "DOWNLOAD_FAILED");
         }

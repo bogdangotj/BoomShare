@@ -38,6 +38,7 @@ interface AndroidPlugin {
   openAppSettings(): Promise<void>;
   openUrl(options: { url: string }): Promise<void>;
   downloadUpdate(options: { url: string; fileName: string }): Promise<{ id: number }>;
+  installUpdate(options: { url: string; fileName: string }): Promise<void>;
   getLatestRelease(): Promise<{ tag: string; version: string; url: string }>;
   openFile(options: OpenFileParams): Promise<void>;
   respondOffer(options: { id: string; accept: boolean }): Promise<{ ok: boolean }>;
@@ -321,7 +322,7 @@ function createAndroidBridge(plugin: AndroidPlugin): BoomBridge {
     },
     async installUpdate(info) {
       if (info.downloadUrl) {
-        await plugin.downloadUpdate({ url: info.downloadUrl, fileName: `BoomShare-${info.latestVersion}.apk` });
+        await plugin.installUpdate({ url: info.downloadUrl, fileName: `BoomShare-${info.latestVersion}.apk` });
       } else {
         await plugin.openUrl({ url: info.url });
       }

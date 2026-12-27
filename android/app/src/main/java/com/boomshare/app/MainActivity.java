@@ -1,6 +1,8 @@
 package com.boomshare.app;
 
 import android.os.Bundle;
+import android.os.Handler;
+import android.os.Looper;
 import android.view.View;
 import android.webkit.WebView;
 import androidx.activity.EdgeToEdge;
@@ -29,6 +31,12 @@ public class MainActivity extends BridgeActivity {
     }
 
     private void restoreWebView() {
+        doRestoreWebView();
+        new Handler(Looper.getMainLooper()).postDelayed(this::doRestoreWebView, 250);
+        new Handler(Looper.getMainLooper()).postDelayed(this::doRestoreWebView, 600);
+    }
+
+    private void doRestoreWebView() {
         Bridge bridge = getBridge();
         WebView webView = bridge != null ? bridge.getWebView() : null;
         if (webView == null) return;
