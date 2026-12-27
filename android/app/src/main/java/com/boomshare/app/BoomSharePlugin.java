@@ -215,7 +215,7 @@ public class BoomSharePlugin extends Plugin {
         } catch (Exception ignored) {
             // Fall back to the bundled version.
         }
-        return "1.2.0";
+        return "1.2.1";
     }
 
     public static String getDefaultDeviceName() {
@@ -493,8 +493,9 @@ public class BoomSharePlugin extends Plugin {
 
     @PermissionCallback
     private void notificationsCallback(PluginCall call) {
-        // Receiving works even if the user hides the ongoing notification.
-        doStartReceive(call);
+        // Let the permission dialog fully dismiss before starting the foreground service,
+        // otherwise the WebView can stay black after the dialog closes.
+        mainHandler.postDelayed(() -> doStartReceive(call), 250);
     }
 
     // ----------------------------------------------------------- Receiving

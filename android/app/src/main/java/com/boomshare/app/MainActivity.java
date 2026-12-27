@@ -19,13 +19,36 @@ public class MainActivity extends BridgeActivity {
     @Override
     public void onResume() {
         super.onResume();
-        // Redraw the WebView after permission dialogs or returning from background.
+        restoreWebView();
+    }
+
+    @Override
+    public void onWindowFocusChanged(boolean hasFocus) {
+        super.onWindowFocusChanged(hasFocus);
+        if (hasFocus) restoreWebView();
+    }
+
+    private void restoreWebView() {
         Bridge bridge = getBridge();
         WebView webView = bridge != null ? bridge.getWebView() : null;
-        if (webView != null) {
-            webView.setVisibility(View.VISIBLE);
+        if (webView == null) return;
+        try {
+            webView.onResume();
+        } catch (Exception ignored) {
+            // WebView may already be resumed.
+        }
+        try {
+            webView.resumeTimers();
+        } catch (Exception ignored) {
+            // Ignore.
+        }
+        webView.setVisibility(View.VISIBLE);
+        webView.setAlpha(1f);
+        webView.requestLayout();
+        webView.invalidate();
+        webView.post(() -> {
             webView.requestLayout();
             webView.invalidate();
-        }
+        });
     }
 }
