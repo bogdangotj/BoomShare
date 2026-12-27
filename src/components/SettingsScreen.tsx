@@ -70,7 +70,7 @@ export function SettingsScreen({ boom }: { boom: BoomShareController }) {
     updateSettings({ seedColor: value, useDynamicColor: false });
   };
 
-  const version = `Версия ${info?.appVersion || '1.2.1'}`;
+  const version = `Версия ${info?.appVersion || '1.2.2'}`;
 
   return (
     <div className="page settings-page">

@@ -211,14 +211,14 @@ public class BoomSharePlugin extends Plugin {
     // ------------------------------------------------------ Shared helpers
 
     public static String getAppVersion(Context context) {
-        if (context == null) return "1.2.1";
+        if (context == null) return "1.2.2";
         try {
             PackageInfo info = context.getPackageManager().getPackageInfo(context.getPackageName(), 0);
             if (info.versionName != null && !info.versionName.isEmpty()) return info.versionName;
         } catch (Exception ignored) {
             // Fall back to the bundled version.
         }
-        return "1.2.1";
+        return "1.2.2";
     }
 
     public static String getDefaultDeviceName() {
