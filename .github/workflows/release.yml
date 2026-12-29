@@ -36,6 +36,8 @@ jobs:
           sdkmanager "platforms;android-37.0" "build-tools;37.0.0" "platform-tools"
 
       - run: npm ci
+      - run: npm run typecheck
+      - run: npm test
       - run: npm run build
       - run: npx cap sync android
 
@@ -80,6 +82,8 @@ jobs:
           cache: npm
 
       - run: npm ci
+      - run: npm run typecheck
+      - run: npm test
 
       - name: Build portable EXE
         run: npm run desktop:dist

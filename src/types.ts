@@ -34,6 +34,7 @@ export interface TransferEvent {
   direction: 'send' | 'receive';
   transport: Transport;
   status: TransferStatus;
+  waiting?: boolean;
   fileName: string;
   fileSize: number;
   bytes: number;
@@ -74,6 +75,8 @@ export interface Settings {
   seedColor: string;
   useDynamicColor: boolean;
   receiveOn: boolean;
+  autoAccept: boolean;
+  autoReceive: boolean;
 }
 
 export interface NetworkInfo {
@@ -89,6 +92,7 @@ export interface InitResult {
   appVersion?: string;
   deviceId?: string;
   receiveRunning: boolean;
+  autoAccept?: boolean;
   network: NetworkInfo;
 }
 

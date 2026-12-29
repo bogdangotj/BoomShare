@@ -11,6 +11,8 @@ import com.getcapacitor.BridgeActivity;
 
 public class MainActivity extends BridgeActivity {
 
+    private final Handler mainHandler = new Handler(Looper.getMainLooper());
+
     @Override
     protected void onCreate(Bundle savedInstanceState) {
         registerPlugin(BoomSharePlugin.class);
@@ -25,15 +27,28 @@ public class MainActivity extends BridgeActivity {
     }
 
     @Override
+    public void onPause() {
+        mainHandler.removeCallbacksAndMessages(null);
+        super.onPause();
+    }
+
+    @Override
+    public void onDestroy() {
+        mainHandler.removeCallbacksAndMessages(null);
+        super.onDestroy();
+    }
+
+    @Override
     public void onWindowFocusChanged(boolean hasFocus) {
         super.onWindowFocusChanged(hasFocus);
         if (hasFocus) restoreWebView();
     }
 
     private void restoreWebView() {
+        mainHandler.removeCallbacksAndMessages(null);
         doRestoreWebView();
-        new Handler(Looper.getMainLooper()).postDelayed(this::doRestoreWebView, 250);
-        new Handler(Looper.getMainLooper()).postDelayed(this::doRestoreWebView, 600);
+        mainHandler.postDelayed(this::doRestoreWebView, 250);
+        mainHandler.postDelayed(this::doRestoreWebView, 600);
     }
 
     private void doRestoreWebView() {

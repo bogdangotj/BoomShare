@@ -14,6 +14,7 @@ import {
   transportLabel,
 } from '../lib/format';
 import {
+  APP_VERSION,
   loadHistory,
   loadLastEventAt,
   loadSettings,
@@ -174,7 +175,9 @@ export function useBoomShare() {
   const readyRef = useRef(false);
   readyRef.current = ready;
   const updateBusyRef = useRef(false);
+  const installBusyRef = useRef(false);
   const autoUpdateCheckedRef = useRef(false);
+  const autoReceiveDoneRef = useRef(false);
 
   const updateSettings = useCallback((patch: Partial<Settings>) => {
     setSettings((prev) => {
@@ -245,6 +248,12 @@ export function useBoomShare() {
       if (rank < previousRank) return;
       if (rank >= TERMINAL_RANK && previousRank >= TERMINAL_RANK) return;
       statusRankRef.current.set(raw.id, raw.status);
+      if (statusRankRef.current.size > 500) {
+        for (const key of statusRankRef.current.keys()) {
+          if (statusRankRef.current.size <= 350) break;
+          if (!transfersRef.current[key]) statusRankRef.current.delete(key);
+        }
+      }
 
       const now = Date.now();
       const timestamp = Number.isFinite(raw.timestamp) && raw.timestamp > 0 ? raw.timestamp : now;
@@ -256,10 +265,14 @@ export function useBoomShare() {
 
       setTransfers((prev) => {
         const old = prev[event.id];
+        const isFirstByte =
+          event.status === 'progress' &&
+          event.bytes > 0 &&
+          (!old || old.bytes === 0 || old.status === 'started' || old.status === 'queued' || old.waiting);
         const startedAt = old?.startedAt ?? (rank >= 1 ? timestamp : now);
-        let speed = old?.speed ?? 0;
-        let lastSampleAt = old?.lastSampleAt ?? now;
-        if (event.status === 'progress' && event.bytes > 0) {
+        let speed = isFirstByte ? 0 : (old?.speed ?? 0);
+        let lastSampleAt = isFirstByte ? now : (old?.lastSampleAt ?? now);
+        if (event.status === 'progress' && event.bytes > 0 && !isFirstByte) {
           const elapsed = (now - lastSampleAt) / 1000;
           if (elapsed >= 0.2) {
             const instant = Math.max(0, (event.bytes - (old?.bytes ?? 0)) / elapsed);
@@ -269,6 +282,7 @@ export function useBoomShare() {
         }
         const next: UiTransfer = {
           ...event,
+          waiting: event.status === 'started' ? Boolean(event.waiting) : false,
           speed: event.status === 'progress' || event.status === 'started' ? speed : 0,
           startedAt,
           lastSampleAt,
@@ -458,6 +472,12 @@ export function useBoomShare() {
           setSettings(next);
           saveSettings(next);
         }
+        if (typeof result.autoAccept === 'boolean' && result.autoAccept !== settingsRef.current.autoAccept) {
+          const next = { ...settingsRef.current, autoAccept: result.autoAccept };
+          settingsRef.current = next;
+          setSettings(next);
+          saveSettings(next);
+        }
 
         try {
           const missed = await bridge.getEventsSince(Math.max(0, lastEventAtRef.current - 1000));
@@ -467,8 +487,8 @@ export function useBoomShare() {
         }
 
         const name = currentName();
-        if (!result.receiveRunning && settingsRef.current.receiveOn) {
-          // Receiving is not restarted on launch: the user turns it on explicitly.
+        if (!result.receiveRunning && settingsRef.current.receiveOn && !settingsRef.current.autoReceive) {
+          // Receiving is only restarted automatically when the user opted into autoReceive.
           updateSettings({ receiveOn: false });
         }
         if (result.receiveRunning) {
@@ -485,7 +505,7 @@ export function useBoomShare() {
     return () => {
       disposed = true;
     };
-  }, [bridge, currentName, processTransferEvent, showSnackbar, updateSettings]);
+  }, [bridge, currentName, processTransferEvent, updateSettings]);
 
   // Keep the native device name in sync.
   useEffect(() => {
@@ -529,11 +549,11 @@ export function useBoomShare() {
 
   // Periodic Wi-Fi discovery while the Home screen is visible.
   useEffect(() => {
-    if (!ready || bridgeKind === 'web') return;
+    if (!ready || bridgeKind === 'web' || screen !== 'home') return;
     let disposed = false;
     const run = (manual = false) => {
       if (disposed || document.visibilityState !== 'visible') return;
-      if (screenRef.current === 'home') void refreshPeers(manual);
+      void refreshPeers(manual);
     };
     run(false);
     const interval = window.setInterval(() => run(false), 15000);
@@ -724,6 +744,78 @@ export function useBoomShare() {
   const addMoreFiles = useCallback(async () => {
     addSelectedFiles(await pickFiles());
   }, [addSelectedFiles, pickFiles]);
+
+  const setAutoAccept = useCallback(
+    async (enabled: boolean) => {
+      try {
+        const applied = await bridge.setAutoAccept(enabled);
+        updateSettings({ autoAccept: applied });
+      } catch (error) {
+        showSnackbar(humanError(error, 'Не удалось изменить настройку автоприёма.'), undefined, undefined, 'error');
+      }
+    },
+    [bridge, showSnackbar, updateSettings],
+  );
+
+  const copyText = useCallback(
+    async (text: string, message = 'Скопировано.') => {
+      if (!text) return;
+      try {
+        await navigator.clipboard.writeText(text);
+        showSnackbar(message);
+      } catch {
+        try {
+          const area = document.createElement('textarea');
+          area.value = text;
+          area.style.position = 'fixed';
+          area.style.opacity = '0';
+          document.body.appendChild(area);
+          area.select();
+          const ok = document.execCommand('copy');
+          document.body.removeChild(area);
+          if (ok) {
+            showSnackbar(message);
+            return;
+          }
+        } catch {
+          // Fall through to error snackbar.
+        }
+        showSnackbar('Не удалось скопировать.', undefined, undefined, 'error');
+      }
+    },
+    [showSnackbar],
+  );
+
+  const addDroppedFiles = useCallback(
+    async (fileList: FileList | File[]) => {
+      if (bridgeKind === 'web') {
+        showSnackbar('Перетаскивание файлов доступно в приложении BoomShare для Windows.');
+        return;
+      }
+      const paths: string[] = [];
+      for (const file of Array.from(fileList)) {
+        const filePath = bridge.getPathForFile(file);
+        if (filePath) paths.push(filePath);
+      }
+      if (!paths.length) {
+        showSnackbar('Не удалось определить путь к файлам.');
+        return;
+      }
+      try {
+        const resolved = await bridge.resolvePaths(paths);
+        if (!resolved.length) {
+          showSnackbar('Выберите файлы, а не папки.');
+          return;
+        }
+        addSelectedFiles(resolved);
+        if (screenRef.current !== 'home') setScreen('home');
+        showSnackbar(`Добавлено: ${resolved.length} ${plural(resolved.length, 'файл', 'файла', 'файлов')}`);
+      } catch (error) {
+        showSnackbar(humanError(error, 'Не удалось добавить файлы.'), undefined, undefined, 'error');
+      }
+    },
+    [addSelectedFiles, bridge, bridgeKind, showSnackbar],
+  );
 
   const removeSelected = useCallback((id: string) => {
     setSelectedFiles((prev) => prev.filter((file) => file.id !== id));
@@ -985,6 +1077,16 @@ export function useBoomShare() {
     [bridge, showSnackbar],
   );
 
+  const respondAllOffers = useCallback(
+    async (accept: boolean) => {
+      const ids = Object.values(transfersRef.current)
+        .filter((t) => t.status === 'offered')
+        .map((t) => t.id);
+      await Promise.all(ids.map((id) => respondOffer(id, accept)));
+    },
+    [respondOffer],
+  );
+
   const revealEntry = useCallback(
     async (entry: HistoryEntry) => {
       if (!entry.path) return;
@@ -1020,6 +1122,36 @@ export function useBoomShare() {
     }
   }, [bridge, showSnackbar]);
 
+  const removeManualPeer = useCallback((id: string) => {
+    setManualPeers((prev) => prev.filter((peer) => peer.id !== id));
+  }, []);
+
+  const clearFinishedTransfers = useCallback(() => {
+    setTransfers((prev) => {
+      const next: Record<string, UiTransfer> = {};
+      let changed = false;
+      for (const [id, transfer] of Object.entries(prev)) {
+        if (STATUS_RANK[transfer.status] < TERMINAL_RANK) {
+          next[id] = transfer;
+        } else {
+          changed = true;
+          const timer = timersRef.current.get(id);
+          if (timer) {
+            window.clearTimeout(timer);
+            timersRef.current.delete(id);
+          }
+        }
+      }
+      return changed ? next : prev;
+    });
+  }, []);
+
+  const removeHistoryEntry = useCallback((id: string) => {
+    // Keep id in finishedIdsRef so Android TransferBus replay cannot resurrect a deleted row.
+    finishedIdsRef.current.add(id);
+    setHistory((prev) => prev.filter((entry) => entry.id !== id));
+  }, []);
+
   const clearHistory = useCallback(() => {
     setHistory([]);
     finishedIdsRef.current.clear();
@@ -1041,7 +1173,7 @@ export function useBoomShare() {
       setUpdateBusy(true);
       setUpdateError(null);
       try {
-        const current = infoRef.current?.appVersion || '1.2.2';
+        const current = infoRef.current?.appVersion || APP_VERSION;
         const result = await bridge.checkUpdate(current);
         setUpdateInfo(result);
         if (manual) {
@@ -1062,7 +1194,8 @@ export function useBoomShare() {
   );
 
   const installUpdate = useCallback(async () => {
-    if (!updateInfo) return;
+    if (!updateInfo || installBusyRef.current) return;
+    installBusyRef.current = true;
     if (bridgeKind === 'android') showSnackbar('Загрузка обновления…');
     try {
       await bridge.installUpdate(updateInfo);
@@ -1078,6 +1211,8 @@ export function useBoomShare() {
       } else {
         showSnackbar(humanError(error, 'Не удалось обновить приложение.'), undefined, undefined, 'error');
       }
+    } finally {
+      installBusyRef.current = false;
     }
   }, [bridge, bridgeKind, showSnackbar, updateInfo]);
 
@@ -1092,6 +1227,15 @@ export function useBoomShare() {
     [bridge, showSnackbar],
   );
 
+  // Optional auto-receive on launch (off by default).
+  useEffect(() => {
+    if (!ready || !info || bridgeKind === 'web' || autoReceiveDoneRef.current) return;
+    autoReceiveDoneRef.current = true;
+    if (!info.receiveRunning && settingsRef.current.autoReceive) {
+      void startReceive();
+    }
+  }, [bridgeKind, info, ready, startReceive]);
+
   // Silent update check on launch for native builds.
   useEffect(() => {
     if (!ready || bridgeKind === 'web' || autoUpdateCheckedRef.current) return;
@@ -1103,7 +1247,16 @@ export function useBoomShare() {
     });
   }, [bridgeKind, checkForUpdates, ready, showSnackbar]);
 
-  const wifiCombined = useMemo(() => mergePeers(wifiPeers, manualPeers), [wifiPeers, manualPeers]);
+  const manualPeerIds = useMemo(() => new Set(manualPeers.map((peer) => peer.id)), [manualPeers]);
+
+  const wifiCombined = useMemo(
+    () =>
+      mergePeers(wifiPeers, manualPeers).sort((a, b) => {
+        const nameDiff = a.name.localeCompare(b.name, 'ru');
+        return nameDiff !== 0 ? nameDiff : a.host.localeCompare(b.host, 'ru');
+      }),
+    [wifiPeers, manualPeers],
+  );
   const allPeers = useMemo(() => {
     const map = new Map<string, Peer>();
     for (const peer of wifiCombined) map.set(peer.id, peer);
@@ -1152,6 +1305,7 @@ export function useBoomShare() {
     discovering,
     wifiBlocked,
     wifiPeers: wifiCombined,
+    manualPeerIds,
     btPeers,
     allPeers,
     btSupported,
@@ -1163,9 +1317,11 @@ export function useBoomShare() {
     activeTransfers,
     offeredTransfers,
     respondOffer,
+    respondAllOffers,
     snackbar,
     dismissSnackbar,
     showSnackbar,
+    copyText,
     updateInfo,
     updateBusy,
     updateError,
@@ -1173,6 +1329,7 @@ export function useBoomShare() {
     installUpdate,
     openExternal,
     updateSettings,
+    setAutoAccept,
     startReceive,
     stopReceive,
     toggleReceive,
@@ -1184,15 +1341,19 @@ export function useBoomShare() {
     bondDevice,
     selectFiles,
     addMoreFiles,
+    addDroppedFiles,
     removeSelected,
     clearSelected,
     sendToPeer,
     cancelTransfer,
+    clearFinishedTransfers,
     probeManual,
+    removeManualPeer,
     openEntry,
     revealEntry,
     openFolder,
     changeFolder,
+    removeHistoryEntry,
     clearHistory,
     openHotspotSettings,
     openAppSettings,

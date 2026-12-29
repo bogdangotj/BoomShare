@@ -23,6 +23,7 @@ interface AndroidPlugin {
   stopReceive(): Promise<void>;
   getNetworkInfo(options?: { name?: string }): Promise<NetworkInfo>;
   setDeviceName(options: { name: string }): Promise<void>;
+  setAutoAccept(options: { enabled: boolean }): Promise<{ autoAccept: boolean }>;
   discover(options: { name: string }): Promise<{ peers: Peer[] }>;
   probe(options: { host: string; port: number }): Promise<{ peer: Peer | null }>;
   sendFiles(options: SendParams): Promise<void>;
@@ -50,10 +51,14 @@ interface AndroidPlugin {
 interface DesktopBridgeApi {
   init(): Promise<InitResult>;
   chooseFiles(): Promise<{ files: FileRef[] }>;
+  resolvePaths(options: { paths: string[] }): Promise<{ files: FileRef[] }>;
+  getPathForFile(file: File): string;
   startReceive(options: { name: string }): Promise<ReceiveStartResult>;
   stopReceive(): Promise<void>;
   getNetworkInfo(options?: { name?: string }): Promise<NetworkInfo>;
   setDeviceName(options: { name: string }): Promise<void>;
+  setAutoAccept(options: { enabled: boolean }): Promise<{ autoAccept: boolean }>;
+  respondOffer(options: { id: string; accept: boolean }): Promise<{ ok: boolean }>;
   discover(options: { name: string }): Promise<{ peers: Peer[] }>;
   probe(options: { host: string; port: number }): Promise<{ peer: Peer | null }>;
   sendFiles(options: SendParams): Promise<void>;
@@ -90,10 +95,13 @@ type Unsubscribe = () => void;
 export interface BoomBridge {
   init(): Promise<InitResult>;
   chooseFiles(): Promise<FileRef[]>;
+  resolvePaths(paths: string[]): Promise<FileRef[]>;
+  getPathForFile(file: File): string;
   startReceive(name: string): Promise<ReceiveStartResult>;
   stopReceive(): Promise<void>;
   getNetworkInfo(name?: string): Promise<NetworkInfo>;
   setDeviceName(name: string): Promise<void>;
+  setAutoAccept(enabled: boolean): Promise<boolean>;
   discover(name: string): Promise<Peer[]>;
   probe(host: string, port: number): Promise<Peer | null>;
   sendFiles(params: SendParams): Promise<void>;
@@ -170,6 +178,12 @@ function createWebBridge(): BoomBridge {
     async chooseFiles() {
       unsupported();
     },
+    async resolvePaths() {
+      return [];
+    },
+    getPathForFile() {
+      return '';
+    },
     async startReceive() {
       unsupported();
     },
@@ -178,6 +192,9 @@ function createWebBridge(): BoomBridge {
       return EMPTY_NETWORK;
     },
     async setDeviceName() {},
+    async setAutoAccept(enabled) {
+      return enabled;
+    },
     async discover() {
       return [];
     },
@@ -269,10 +286,20 @@ function createAndroidBridge(plugin: AndroidPlugin): BoomBridge {
       const result = await plugin.chooseFiles();
       return result.files ?? [];
     },
+    async resolvePaths() {
+      return [];
+    },
+    getPathForFile() {
+      return '';
+    },
     startReceive: (name) => plugin.startReceive({ name }),
     stopReceive: () => plugin.stopReceive(),
     getNetworkInfo: (name) => plugin.getNetworkInfo(name ? { name } : {}),
     setDeviceName: (name) => plugin.setDeviceName({ name }),
+    async setAutoAccept(enabled) {
+      const result = await plugin.setAutoAccept({ enabled });
+      return Boolean(result.autoAccept);
+    },
     async discover(name) {
       const result = await plugin.discover({ name });
       return result.peers ?? [];
@@ -342,10 +369,19 @@ function createDesktopBridge(api: DesktopBridgeApi): BoomBridge {
       const result = await api.chooseFiles();
       return result.files ?? [];
     },
+    async resolvePaths(paths) {
+      const result = await api.resolvePaths({ paths });
+      return result.files ?? [];
+    },
+    getPathForFile: (file) => api.getPathForFile(file),
     startReceive: (name) => api.startReceive({ name }),
     stopReceive: () => api.stopReceive(),
     getNetworkInfo: (name) => api.getNetworkInfo(name ? { name } : {}),
     setDeviceName: (name) => api.setDeviceName({ name }),
+    async setAutoAccept(enabled) {
+      const result = await api.setAutoAccept({ enabled });
+      return Boolean(result.autoAccept);
+    },
     async discover(name) {
       const result = await api.discover({ name });
       return result.peers ?? [];
@@ -368,7 +404,9 @@ function createDesktopBridge(api: DesktopBridgeApi): BoomBridge {
     openHotspotSettings: () => api.openHotspotSettings(),
     openAppSettings: () => api.openAppSettings(),
     openFile: (params) => api.openFile(params),
-    async respondOffer() {},
+    async respondOffer(id, accept) {
+      await api.respondOffer({ id, accept });
+    },
     openFolder: (path) => api.openFolder(path ? { path } : {}),
     revealInFolder: (path) => api.revealInFolder({ path }),
     async chooseFolder() {

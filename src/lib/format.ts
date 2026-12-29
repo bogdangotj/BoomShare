@@ -44,7 +44,7 @@ export function transportLabel(transport: 'wifi' | 'bluetooth'): string {
 export function fileIcon(mime: string, name: string): string {
   const m = (mime || '').toLowerCase();
   const ext = name.includes('.') ? name.split('.').pop()!.toLowerCase() : '';
-  if (m.startsWith('image/') || ['jpg', 'jpeg', 'png', 'gif', 'webp', 'heic', 'bmp', 'svg'].includes(ext)) return 'image';
+  if (m.startsWith('image/') || ['jpg', 'jpeg', 'png', 'gif', 'webp', 'avif', 'heic', 'bmp', 'svg'].includes(ext)) return 'image';
   if (m.startsWith('video/') || ['mp4', 'mkv', 'mov', 'avi', 'webm', '3gp'].includes(ext)) return 'movie';
   if (m.startsWith('audio/') || ['mp3', 'flac', 'wav', 'ogg', 'm4a', 'aac'].includes(ext)) return 'music_note';
   if (m === 'application/pdf' || ext === 'pdf') return 'picture_as_pdf';
@@ -53,8 +53,9 @@ export function fileIcon(mime: string, name: string): string {
   if (['xls', 'xlsx', 'ods', 'csv'].includes(ext)) return 'table_chart';
   if (['ppt', 'pptx', 'odp'].includes(ext)) return 'slideshow';
   if (['apk', 'aab', 'xapk'].includes(ext)) return 'android';
-  if (['exe', 'msi', 'bat', 'cmd', 'appimage', 'deb'].includes(ext)) return 'terminal';
-  if (['txt', 'md', 'log', 'json', 'xml'].includes(ext) || m.startsWith('text/')) return 'article';
+  if (['exe', 'msi', 'bat', 'cmd', 'ps1', 'sh', 'appimage', 'deb'].includes(ext)) return 'terminal';
+  if (['js', 'jsx', 'ts', 'tsx', 'py', 'go', 'rs', 'java', 'kt', 'c', 'cpp', 'h', 'cs', 'html', 'css'].includes(ext)) return 'code';
+  if (['txt', 'md', 'log', 'json', 'xml', 'yaml', 'yml', 'ini', 'cfg'].includes(ext) || m.startsWith('text/')) return 'article';
   return 'draft';
 }
 
@@ -64,27 +65,37 @@ const MIME_BY_EXT: Record<string, string> = {
   png: 'image/png',
   gif: 'image/gif',
   webp: 'image/webp',
+  avif: 'image/avif',
+  bmp: 'image/bmp',
   heic: 'image/heic',
   svg: 'image/svg+xml',
   mp4: 'video/mp4',
   mkv: 'video/x-matroska',
   mov: 'video/quicktime',
+  avi: 'video/x-msvideo',
   webm: 'video/webm',
+  '3gp': 'video/3gpp',
   mp3: 'audio/mpeg',
   flac: 'audio/flac',
   wav: 'audio/wav',
   m4a: 'audio/mp4',
+  aac: 'audio/aac',
   ogg: 'audio/ogg',
   pdf: 'application/pdf',
   zip: 'application/zip',
   rar: 'application/vnd.rar',
   '7z': 'application/x-7z-compressed',
+  tar: 'application/x-tar',
+  gz: 'application/gzip',
   apk: 'application/vnd.android.package-archive',
   exe: 'application/vnd.microsoft.portable-executable',
+  msi: 'application/x-msi',
   txt: 'text/plain',
   md: 'text/markdown',
   json: 'application/json',
+  xml: 'application/xml',
   csv: 'text/csv',
+  rtf: 'application/rtf',
   doc: 'application/msword',
   docx: 'application/vnd.openxmlformats-officedocument.wordprocessingml.document',
   xls: 'application/vnd.ms-excel',
@@ -104,8 +115,9 @@ export function makeId(prefix = 'id'): string {
 }
 
 export function plural(count: number, one: string, few: string, many: string): string {
-  const mod10 = count % 10;
-  const mod100 = count % 100;
+  const n = Math.abs(Math.floor(Number.isFinite(count) ? count : 0));
+  const mod10 = n % 10;
+  const mod100 = n % 100;
   if (mod10 === 1 && mod100 !== 11) return one;
   if (mod10 >= 2 && mod10 <= 4 && (mod100 < 12 || mod100 > 14)) return few;
   return many;
@@ -113,6 +125,16 @@ export function plural(count: number, one: string, few: string, many: string): s
 
 export function isHexColor(value: unknown): value is string {
   return typeof value === 'string' && /^#[0-9a-fA-F]{6}$/.test(value);
+}
+
+export function isLightColor(hex: string): boolean {
+  if (!isHexColor(hex)) return false;
+  const r = parseInt(hex.slice(1, 3), 16) / 255;
+  const g = parseInt(hex.slice(3, 5), 16) / 255;
+  const b = parseInt(hex.slice(5, 7), 16) / 255;
+  const toLinear = (c: number) => (c <= 0.03928 ? c / 12.92 : ((c + 0.055) / 1.055) ** 2.4);
+  const lum = 0.2126 * toLinear(r) + 0.7152 * toLinear(g) + 0.0722 * toLinear(b);
+  return lum > 0.55;
 }
 
 export function sanitizeErrorMessage(error: unknown): string {

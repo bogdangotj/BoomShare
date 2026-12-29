@@ -834,6 +834,21 @@ p {
   text-overflow: ellipsis;
 }
 
+.receive-copy {
+  width: 34px;
+  height: 34px;
+  margin-right: -4px;
+  color: var(--on-surface-variant);
+}
+
+.hero-drop-hint {
+  display: inline-block;
+  margin-top: 12px;
+  font-size: 12.5px;
+  font-weight: 520;
+  opacity: 0.78;
+}
+
 .receive-stop {
   flex: 0 0 auto;
   height: 36px;
@@ -1014,7 +1029,7 @@ p {
   display: grid;
   place-items: center;
   border-radius: 12px;
-  background: var(--surface-container-high);
+  background: var(--surface-high);
   color: var(--primary);
 }
 
@@ -1241,6 +1256,12 @@ p {
 
 .transfer-card.status-cancelled .transfer-result-icon {
   color: var(--on-surface-variant);
+}
+
+.transfer-done-actions {
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
 }
 
 .transfer-open-btn {
@@ -1977,7 +1998,7 @@ p {
   gap: 4px;
   padding: 4px;
   border-radius: 19px;
-  background: var(--surface-container-high);
+  background: var(--surface-high);
 }
 
 .segmented-item {
@@ -2119,6 +2140,14 @@ p {
 .swatch-custom {
   background-image: linear-gradient(135deg, rgb(255 255 255 / 0.28), transparent 55%);
   cursor: pointer;
+}
+
+.swatch-custom.is-light {
+  color: #1c1b1e;
+}
+
+.swatch-custom.is-light .icon {
+  filter: none;
 }
 
 .swatch-custom input[type='color'] {
@@ -2268,7 +2297,7 @@ p {
   height: 32px;
   padding: 0 12px;
   border-radius: 999px;
-  background: var(--surface-container-high);
+  background: var(--surface-high);
   font-size: 12.5px;
   font-weight: 600;
 }
@@ -2924,31 +2953,261 @@ p {
   }
 }
 
+.history-toolbar {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.history-toolbar .filter-chips {
+  margin-bottom: 0;
+}
+
+.history-search {
+  height: 44px;
+  max-width: 420px;
+  border-radius: 999px;
+  padding: 0 8px 0 14px;
+}
+
+.history-search-clear {
+  width: 32px;
+  height: 32px;
+}
+
+.history-actions .history-delete-btn {
+  color: var(--on-surface-variant);
+}
+
+.history-actions .history-delete-btn:hover:not(:disabled) {
+  color: var(--error);
+}
+
+.offer-head-text {
+  flex: 1;
+  min-width: 0;
+}
+
+.offer-title-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.dialog-actions-stack {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.dialog-actions-secondary {
+  margin-top: 0;
+  padding-top: 8px;
+  border-top: 1px solid color-mix(in srgb, var(--outline-variant) 55%, transparent);
+}
+
+.help-address span {
+  flex: 1;
+  min-width: 0;
+}
+
+.help-copy-btn {
+  width: 34px;
+  height: 34px;
+  margin: -4px -4px -4px 0;
+}
+
+.drop-overlay {
+  position: fixed;
+  inset: 0;
+  z-index: 200;
+  display: grid;
+  place-items: center;
+  padding: 24px;
+  background: color-mix(in srgb, var(--primary-container) 78%, transparent);
+  -webkit-backdrop-filter: blur(10px);
+  backdrop-filter: blur(10px);
+  pointer-events: none;
+  animation: fadeIn 0.14s ease;
+}
+
+.drop-overlay-card {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 8px;
+  padding: 36px 44px;
+  border-radius: 32px;
+  background: var(--surface);
+  color: var(--on-surface);
+  border: 2.5px dashed var(--primary);
+  box-shadow: 0 24px 64px rgb(0 0 0 / 0.22);
+  text-align: center;
+}
+
+.drop-overlay-icon {
+  width: 76px;
+  height: 76px;
+  display: grid;
+  place-items: center;
+  border-radius: 24px;
+  background: var(--primary-container);
+  color: var(--primary);
+  margin-bottom: 4px;
+}
+
+.drop-overlay-card strong {
+  font-size: 20px;
+  font-weight: 760;
+}
+
+.drop-overlay-card span:last-child {
+  font-size: 13.5px;
+  color: var(--on-surface-variant);
+}
+
+.transfer-card .direction-badge {
+  border-color: var(--surface-container);
+}
+
+.transfer-head-left {
+  display: flex;
+  align-items: baseline;
+  flex-wrap: wrap;
+  gap: 8px 10px;
+  min-width: 0;
+}
+
+.transfer-batch-summary {
+  font-size: 12.5px;
+  font-weight: 640;
+  color: var(--primary);
+  font-variant-numeric: tabular-nums;
+}
+
+.device-row-wrap {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  min-width: 0;
+}
+
+.device-row-wrap .device-row {
+  flex: 1;
+}
+
+.device-remove-btn {
+  width: 36px;
+  height: 36px;
+  color: var(--on-surface-variant);
+}
+
+.device-remove-btn:hover:not(:disabled) {
+  color: var(--error);
+}
+
+.dialog-icon.is-warning {
+  background: var(--error-container);
+  color: var(--on-error-container);
+}
+
+.offer-warning {
+  display: flex;
+  align-items: flex-start;
+  gap: 7px;
+  margin: 0 0 12px;
+  padding: 9px 12px;
+  border-radius: 14px;
+  background: var(--error-container);
+  color: var(--on-error-container);
+  font-size: 12.5px;
+  line-height: 1.4;
+}
+
+.offer-warning .icon {
+  margin-top: 1px;
+}
+
+.history-stats {
+  margin: 4px 0 0;
+  font-size: 13px;
+  color: var(--on-surface-variant);
+  font-variant-numeric: tabular-nums;
+}
+
+.field-reset-btn {
+  width: 34px;
+  height: 34px;
+  margin-right: -6px;
+}
+
+.setting-row-text .setting-warn {
+  color: var(--error);
+}
+
+.storage-path span {
+  flex: 1;
+  min-width: 0;
+}
+
+.storage-copy-btn {
+  width: 34px;
+  height: 34px;
+  margin: -4px -4px -4px 0;
+}
+
+.error-boundary {
+  min-height: 100dvh;
+  display: grid;
+  place-items: center;
+  padding: 24px;
+  background: var(--surface);
+  color: var(--on-surface);
+}
+
+.error-boundary-card {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 8px;
+  max-width: 440px;
+  width: 100%;
+  text-align: center;
+}
+
+.error-boundary-icon {
+  background: var(--error-container);
+  color: var(--error);
+}
+
+.error-boundary-card h1 {
+  margin: 0;
+  font-size: 22px;
+  font-weight: 760;
+}
+
+.error-boundary-card p {
+  margin: 0 0 12px;
+  font-size: 13.5px;
+  color: var(--on-surface-variant);
+}
+
+@media (prefers-contrast: more) {
+  .card,
+  .transfer-card,
+  .device-row,
+  .filter-chip {
+    border: 1.5px solid var(--outline);
+  }
+}
+
 /* ---------- Subtle motion polish ---------- */
-.card,
 .transfer-card,
-.notice-card,
 .empty-page-art {
   transition: transform 0.2s var(--ease), box-shadow 0.2s var(--ease), background-color 0.2s var(--ease);
 }
 
-.card:hover,
-.transfer-card:hover,
-.notice-card:hover {
+.transfer-card:hover {
   transform: translateY(-1px);
-}
-
-.snackbar {
-  animation: snackbarIn 0.24s var(--ease);
-}
-
-@keyframes snackbarIn {
-  from {
-    opacity: 0;
-    transform: translateY(12px) scale(0.98);
-  }
-  to {
-    opacity: 1;
-    transform: translateY(0) scale(1);
-  }
 }

@@ -65,6 +65,10 @@ public class TransferServer {
         String getName();
     }
 
+    public interface AutoAcceptProvider {
+        boolean isAutoAccept();
+    }
+
     public static final int DISCOVERY_PORT = 47820;
     public static final int HTTP_PORT_START = 47821;
     public static final String BT_GREETING = "BOOMSHARE_BT_V1";
@@ -77,6 +81,7 @@ public class TransferServer {
     private final Context context;
     private final String deviceId;
     private final NameProvider nameProvider;
+    private final AutoAcceptProvider autoAcceptProvider;
     private final String appVersion;
     private final ExecutorService pool = Executors.newCachedThreadPool();
     private final AtomicBoolean running = new AtomicBoolean(false);
@@ -96,9 +101,14 @@ public class TransferServer {
     private volatile BluetoothServerSocket btServerSocket;
 
     public TransferServer(Context context, String deviceId, NameProvider nameProvider) {
+        this(context, deviceId, nameProvider, null);
+    }
+
+    public TransferServer(Context context, String deviceId, NameProvider nameProvider, AutoAcceptProvider autoAcceptProvider) {
         this.context = context.getApplicationContext();
         this.deviceId = deviceId;
         this.nameProvider = nameProvider;
+        this.autoAcceptProvider = autoAcceptProvider;
         this.appVersion = BoomSharePlugin.getAppVersion(this.context);
     }
 
@@ -151,6 +161,7 @@ public class TransferServer {
             offer.latch.countDown();
         }
         pendingOffers.clear();
+        cancelledTransfers.clear();
         pool.shutdownNow();
         try {
             pool.awaitTermination(300, TimeUnit.MILLISECONDS);
@@ -227,6 +238,7 @@ public class TransferServer {
 
     public void cancelIncoming(String transferId) {
         if (transferId == null) return;
+        if (cancelledTransfers.size() >= 256) cancelledTransfers.clear();
         cancelledTransfers.put(transferId, Boolean.TRUE);
         Closeable socket = activeTransfers.remove(transferId);
         closeQuietly(socket);
@@ -252,6 +264,19 @@ public class TransferServer {
      * Returns false if the offer was declined, cancelled or timed out (a cancelled event is published).
      */
     private boolean awaitAcceptance(String transferId, String transport, String fileName, long fileSize, String mime, String peerName, String host) {
+        if (autoAcceptProvider != null && autoAcceptProvider.isAutoAccept()) {
+            return !cancelledTransfers.containsKey(transferId) && running.get();
+        }
+        if (cancelledTransfers.remove(transferId) != null || !running.get()) {
+            JSONObject event = makeEvent(transferId, null, "receive", transport, "cancelled", fileName, fileSize, 0, mime, peerName, host);
+            try {
+                event.put("error", "Файл отклонён.");
+            } catch (JSONException ignored) {
+                // Ignore.
+            }
+            TransferBus.publish(event);
+            return false;
+        }
         PendingOffer offer = new PendingOffer();
         pendingOffers.put(transferId, offer);
         TransferBus.publish(makeEvent(transferId, null, "receive", transport, "offered", fileName, fileSize, 0, mime, peerName, host));
@@ -265,7 +290,8 @@ public class TransferServer {
         } finally {
             pendingOffers.remove(transferId, offer);
         }
-        if (!accepted) {
+        boolean cancelled = cancelledTransfers.remove(transferId) != null || !running.get();
+        if (!accepted || cancelled) {
             JSONObject event = makeEvent(transferId, null, "receive", transport, "cancelled", fileName, fileSize, 0, mime, peerName, host);
             try {
                 event.put("error", timedOut ? "Время ожидания истекло." : "Файл отклонён.");
@@ -273,8 +299,9 @@ public class TransferServer {
                 // Ignore.
             }
             TransferBus.publish(event);
+            return false;
         }
-        return accepted;
+        return true;
     }
 
     private String currentName() {
@@ -341,6 +368,11 @@ public class TransferServer {
                 handleHttpUpload(socket, in, out, headers);
                 return;
             }
+            if ("OPTIONS".equals(method)) {
+                out.write("HTTP/1.1 204 No Content\r\nConnection: close\r\n\r\n".getBytes(StandardCharsets.US_ASCII));
+                out.flush();
+                return;
+            }
             writeJson(out, 404, errorJson("Метод не найден."));
         } catch (Exception ignored) {
             // Dropped connections are expected on flaky Wi-Fi.
@@ -357,24 +389,31 @@ public class TransferServer {
         }
         String fileName = sanitizeFileName(baseName(rawName));
         String transferId = headers.get("x-boom-transfer-id");
-        if (transferId == null || transferId.isEmpty()) transferId = UUID.randomUUID().toString();
-        String peerName = decodeHeader(headers.get("x-boom-name"));
+        if (transferId == null || transferId.isEmpty() || transferId.length() > 128 || !transferId.matches("[A-Za-z0-9._:-]+")) {
+            transferId = UUID.randomUUID().toString();
+        }
+        if (activeTransfers.containsKey(transferId) || pendingOffers.containsKey(transferId)) {
+            transferId = UUID.randomUUID().toString();
+        }
+        String peerName = sanitizeHeaderText(decodeHeader(headers.get("x-boom-name")), 64);
         if (peerName.isEmpty()) peerName = "Устройство";
-        String mime = decodeHeader(headers.get("x-boom-mime"));
+        String mime = sanitizeHeaderText(decodeHeader(headers.get("x-boom-mime")), 128);
         if (mime.isEmpty()) mime = "application/octet-stream";
 
         long contentLength = parseLong(headers.get("content-length"), -1);
         long declaredSize = contentLength;
-        String sizeHeader = headers.get("x-boom-file-size");
-        if (sizeHeader != null) {
-            long parsed = parseLong(sizeHeader, -1);
-            if (parsed >= 0) declaredSize = parsed;
+        if (declaredSize < 0) {
+            String sizeHeader = headers.get("x-boom-file-size");
+            if (sizeHeader != null) {
+                long parsed = parseLong(sizeHeader, -1);
+                if (parsed >= 0) declaredSize = parsed;
+            }
         }
         if (contentLength < 0 || declaredSize < 0) {
             writeJson(out, 411, errorJson("Не указан размер файла."));
             return;
         }
-        String host = socket.getInetAddress() != null ? socket.getInetAddress().getHostAddress() : "";
+        String host = cleanDisplayIp(socket.getInetAddress() != null ? socket.getInetAddress().getHostAddress() : "");
         if (!awaitAcceptance(transferId, "wifi", fileName, declaredSize, mime, peerName, host)) {
             writeJson(out, 403, errorJson("Файл отклонён."));
             return;
@@ -393,8 +432,16 @@ public class TransferServer {
         try {
             target = openSaveTarget(fileName, mime);
         } catch (Exception error) {
+            String message = "Не удалось сохранить файл: " + (error.getMessage() != null ? error.getMessage() : "ошибка записи");
+            JSONObject event = makeEvent(transferId, null, "receive", transport, "error", fileName, declaredSize, 0, mime, peerName, host);
             try {
-                if (httpReply) writeJson(responseOut, 500, errorJson("Не удалось сохранить файл: " + error.getMessage()));
+                event.put("error", message);
+            } catch (JSONException ignored) {
+                // Ignore.
+            }
+            TransferBus.publish(event);
+            try {
+                if (httpReply) writeJson(responseOut, 500, errorJson(message));
                 else {
                     responseOut.write("ERR\n".getBytes(StandardCharsets.US_ASCII));
                     responseOut.flush();
@@ -469,7 +516,8 @@ public class TransferServer {
 
         try {
             target.out.flush();
-            closeQuietly(target.out);
+            target.out.close();
+            target.out = null;
             SavedFile saved = commitSaveTarget(target);
             JSONObject event = makeEvent(transferId, null, "receive", transport, "done", saved.displayName, bytes, bytes, mime, peerName, host);
             event.put("uri", saved.uri);
@@ -664,7 +712,7 @@ public class TransferServer {
             socket.setBroadcast(true);
             socket.bind(new InetSocketAddress(DISCOVERY_PORT));
             socket.setSoTimeout(1200);
-            byte[] buffer = new byte[512];
+            byte[] buffer = new byte[1024];
             while (running.get()) {
                 DatagramPacket packet = new DatagramPacket(buffer, buffer.length);
                 try {
@@ -700,10 +748,15 @@ public class TransferServer {
             long size = header.optLong("size", -1);
             if (size < 0) return;
             String transferId = header.optString("transferId", "");
-            if (transferId.isEmpty()) transferId = UUID.randomUUID().toString();
-            String peerName = header.optString("name", "Устройство");
+            if (transferId.isEmpty() || transferId.length() > 128 || !transferId.matches("[A-Za-z0-9._:-]+")) {
+                transferId = UUID.randomUUID().toString();
+            }
+            if (activeTransfers.containsKey(transferId) || pendingOffers.containsKey(transferId)) {
+                transferId = UUID.randomUUID().toString();
+            }
+            String peerName = sanitizeHeaderText(header.optString("name", "Устройство"), 64);
             if (peerName.isEmpty()) peerName = "Устройство";
-            String mime = header.optString("mime", "application/octet-stream");
+            String mime = sanitizeHeaderText(header.optString("mime", "application/octet-stream"), 128);
             if (mime.isEmpty()) mime = "application/octet-stream";
             String host = "";
             try {
@@ -731,27 +784,60 @@ public class TransferServer {
     // ------------------------------------------------------------- Helpers
 
     private List<String> getLocalIps() {
-        List<String> result = new ArrayList<>();
+        return getLocalIpsSorted();
+    }
+
+    public static List<String> getLocalIpsSorted() {
+        List<IpCandidate> candidates = new ArrayList<>();
         try {
             Enumeration<NetworkInterface> interfaces = NetworkInterface.getNetworkInterfaces();
             while (interfaces != null && interfaces.hasMoreElements()) {
                 NetworkInterface nif = interfaces.nextElement();
                 if (!nif.isUp() || nif.isLoopback()) continue;
                 String lowerName = nif.getName().toLowerCase(Locale.ROOT);
-                if (lowerName.startsWith("rmnet") || lowerName.startsWith("dummy") || lowerName.startsWith("tun") || lowerName.startsWith("ppp")) continue;
+                if (lowerName.startsWith("rmnet") || lowerName.startsWith("dummy") || lowerName.startsWith("tun") || lowerName.startsWith("tap") || lowerName.startsWith("ppp") || lowerName.startsWith("veth") || lowerName.startsWith("docker") || lowerName.startsWith("br-") || lowerName.startsWith("wg") || lowerName.startsWith("utun") || lowerName.startsWith("zt") || lowerName.startsWith("tailscale")) continue;
                 Enumeration<InetAddress> addresses = nif.getInetAddresses();
                 while (addresses.hasMoreElements()) {
                     InetAddress address = addresses.nextElement();
                     if (address instanceof Inet4Address && !address.isLoopbackAddress() && !address.isLinkLocalAddress()) {
                         String ip = address.getHostAddress();
-                        if (ip != null && !result.contains(ip)) result.add(ip);
+                        if (ip != null && !ip.isEmpty()) {
+                            candidates.add(new IpCandidate(ip, scoreInterface(lowerName, ip)));
+                        }
                     }
                 }
             }
         } catch (Exception ignored) {
             // Returns an empty list when network interfaces are unavailable.
         }
+        Collections.sort(candidates, (a, b) -> Integer.compare(b.score, a.score));
+        List<String> result = new ArrayList<>();
+        for (IpCandidate candidate : candidates) {
+            if (!result.contains(candidate.ip)) result.add(candidate.ip);
+        }
         return result;
+    }
+
+    private static final class IpCandidate {
+        final String ip;
+        final int score;
+
+        IpCandidate(String ip, int score) {
+            this.ip = ip;
+            this.score = score;
+        }
+    }
+
+    private static int scoreInterface(String lowerName, String ip) {
+        int score = 0;
+        if (lowerName.startsWith("wlan") || lowerName.startsWith("wifi") || lowerName.startsWith("ap") || lowerName.startsWith("swlan") || lowerName.startsWith("softap")) {
+            score += 6;
+        } else if (lowerName.startsWith("p2p") || lowerName.startsWith("eth")) {
+            score += 3;
+        }
+        if (ip.startsWith("192.168.")) score += 4;
+        else if (ip.startsWith("10.") || ip.startsWith("172.")) score += 2;
+        return score;
     }
 
     private static JSONObject errorJson(String message) {
@@ -811,6 +897,17 @@ public class TransferServer {
         return null;
     }
 
+    private static String cleanDisplayIp(String ip) {
+        if (ip == null) return "";
+        return ip.startsWith("::ffff:") ? ip.substring(7) : ip;
+    }
+
+    private static String sanitizeHeaderText(String value, int maxLength) {
+        if (value == null) return "";
+        String clean = value.replaceAll("[\\x00-\\x1F\\x7F]+", " ").replaceAll("\\s+", " ").trim();
+        return clean.length() > maxLength ? clean.substring(0, maxLength) : clean;
+    }
+
     private static String decodeHeader(String value) {
         if (value == null) return "";
         try {
@@ -843,11 +940,12 @@ public class TransferServer {
         name = name.replaceAll("\\s+", " ").trim();
         name = name.replaceAll("[. ]+$", "");
         if (name.isEmpty()) name = "file";
-        if (name.matches("(?i)^(con|prn|aux|nul|com[1-9]|lpt[1-9])(\\..*)?$")) name = "_" + name;
+        if (name.matches("(?i)^(con|prn|aux|nul|com[0-9]|lpt[0-9])(\\..*)?$")) name = "_" + name;
         if (name.length() > 180) {
             int dot = name.lastIndexOf('.');
             String ext = dot > 0 && name.length() - dot <= 16 ? name.substring(dot) : "";
-            name = name.substring(0, 180 - ext.length()) + ext;
+            String stem = name.substring(0, 180 - ext.length()).replaceAll("[. ]+$", "");
+            name = (stem.isEmpty() ? "file" : stem) + ext;
         }
         return name;
     }

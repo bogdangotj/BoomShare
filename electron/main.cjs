@@ -1,45 +1,106 @@
 'use strict';
 
-const { app, BrowserWindow, Menu, dialog, ipcMain, net, shell, systemPreferences } = require('electron');
+const { app, BrowserWindow, Menu, Notification, dialog, ipcMain, nativeTheme, net, session, shell, systemPreferences } = require('electron');
 const path = require('node:path');
 const fs = require('node:fs');
 const crypto = require('node:crypto');
-const { createBackend, guessMime } = require('./backend.cjs');
+const { createBackend, compareVersions, guessMime } = require('./backend.cjs');
 
 const APP_ID = 'com.boomshare.app';
 const GITHUB_OWNER = 'bogdangotj';
 const GITHUB_REPO = 'BoomShare';
 const RELEASES_LATEST_URL = `https://github.com/${GITHUB_OWNER}/${GITHUB_REPO}/releases/latest`;
+const DANGEROUS_EXTENSIONS = new Set([
+  '.exe', '.msi', '.msix', '.appx', '.bat', '.cmd', '.com', '.scr',
+  '.ps1', '.psm1', '.vbs', '.vbe', '.js', '.jse', '.wsf', '.wsh',
+  '.hta', '.lnk', '.reg', '.pif', '.dll', '.sys', '.jar',
+  '.cpl', '.msc', '.scf', '.url', '.application', '.diagcab',
+]);
 
-function compareVersions(a, b) {
-  const left = String(a || '').replace(/^v/i, '').split(/[.+-]/).map((part) => parseInt(part, 10) || 0);
-  const right = String(b || '').replace(/^v/i, '').split(/[.+-]/).map((part) => parseInt(part, 10) || 0);
-  for (let index = 0; index < Math.max(left.length, right.length); index += 1) {
-    const diff = (left[index] || 0) - (right[index] || 0);
-    if (diff !== 0) return diff > 0 ? 1 : -1;
+function formatBytesShort(bytes) {
+  if (!Number.isFinite(bytes) || bytes <= 0) return '0 Б';
+  const units = ['Б', 'КБ', 'МБ', 'ГБ', 'ТБ'];
+  let value = bytes;
+  let unit = 0;
+  while (value >= 1024 && unit < units.length - 1) {
+    value /= 1024;
+    unit += 1;
   }
-  return 0;
+  const digits = unit === 0 ? 0 : value < 100 ? 1 : 0;
+  return `${value.toLocaleString('ru-RU', { minimumFractionDigits: digits, maximumFractionDigits: digits })} ${units[unit]}`;
+}
+
+function statFilePaths(filePaths) {
+  const files = [];
+  const seen = new Set();
+  for (const filePath of filePaths) {
+    if (typeof filePath !== 'string' || !filePath) continue;
+    const resolved = path.resolve(filePath);
+    if (seen.has(resolved)) continue;
+    seen.add(resolved);
+    try {
+      const stat = fs.statSync(resolved);
+      if (!stat.isFile()) continue;
+      const name = path.basename(resolved);
+      files.push({
+        id: crypto.randomUUID(),
+        path: resolved,
+        name,
+        size: stat.size,
+        mime: guessMime(name),
+      });
+    } catch {
+      // Skip files that disappeared or cannot be read.
+    }
+  }
+  return files;
+}
+
+function parseReleaseTagFromText(text) {
+  const match = String(text || '').match(/\/releases\/tag\/(v?\d[^"?#\s/]*)/);
+  return match ? decodeURIComponent(match[1]) : null;
 }
 
 async function checkForUpdates(currentVersion) {
   // Uses the public redirect instead of the REST API: the API has a strict per-IP rate limit.
-  const response = await net.fetch(RELEASES_LATEST_URL, { headers: { 'User-Agent': 'BoomShare' } });
-  const finalUrl = response.url || '';
-  if (!response.ok) {
-    throw new Error(response.status === 404 ? 'Релизы пока не опубликованы.' : `GitHub ответил ошибкой ${response.status}.`);
+  const signal = AbortSignal.timeout(12000);
+  let tag = null;
+  let finalUrl = '';
+
+  const redirectResponse = await net.fetch(RELEASES_LATEST_URL, {
+    redirect: 'manual',
+    headers: { 'User-Agent': 'BoomShare' },
+    signal,
+  });
+  const location = redirectResponse.headers.get('location') || '';
+  redirectResponse.body?.cancel?.().catch(() => {});
+  if (location) {
+    tag = parseReleaseTagFromText(location);
+    if (tag) finalUrl = location.startsWith('http') ? location : `https://github.com${location}`;
   }
-  // Electron's net.fetch can hide the redirected URL, so also parse the page HTML.
-  const html = await response.text();
-  const match = finalUrl.match(/\/releases\/tag\/(v?\d[^/?#]*)/) || html.match(/\/releases\/tag\/(v?\d[^"?#\s/]*)/);
-  if (!match) throw new Error('Релизы пока не опубликованы.');
-  const tag = decodeURIComponent(match[1]);
+
+  if (!tag) {
+    const response = await net.fetch(RELEASES_LATEST_URL, { headers: { 'User-Agent': 'BoomShare' }, signal });
+    finalUrl = response.url || '';
+    if (!response.ok) {
+      throw new Error(response.status === 404 ? 'Релизы пока не опубликованы.' : `GitHub ответил ошибкой ${response.status}.`);
+    }
+    tag = parseReleaseTagFromText(finalUrl);
+    if (!tag) {
+      // Electron's net.fetch can hide the redirected URL, so also parse the page HTML.
+      const html = await response.text();
+      tag = parseReleaseTagFromText(html);
+    }
+  }
+
+  if (!tag) throw new Error('Релизы пока не опубликованы.');
   const latestVersion = tag.replace(/^v/i, '');
   return {
     available: Boolean(latestVersion) && compareVersions(latestVersion, currentVersion) > 0,
     currentVersion,
     latestVersion: latestVersion || currentVersion,
     url: finalUrl || `https://github.com/${GITHUB_OWNER}/${GITHUB_REPO}/releases/tag/${encodeURIComponent(tag)}`,
-    downloadUrl: `https://github.com/${GITHUB_OWNER}/${GITHUB_REPO}/releases/download/${encodeURIComponent(tag)}/BoomShare-${latestVersion}-portable.exe`,
+    downloadUrl: `https://github.com/${GITHUB_OWNER}/${GITHUB_REPO}/releases/download/${encodeURIComponent(tag)}/BoomShare-${encodeURIComponent(latestVersion)}-portable.exe`,
     notes: '',
     publishedAt: undefined,
   };
@@ -47,6 +108,20 @@ async function checkForUpdates(currentVersion) {
 
 let mainWindow = null;
 let backend = null;
+let activeOfferNote = null;
+let pendingOfferNoteCount = 0;
+
+function clearOfferNotification() {
+  pendingOfferNoteCount = 0;
+  if (activeOfferNote) {
+    try {
+      activeOfferNote.close();
+    } catch {
+      // Ignore.
+    }
+    activeOfferNote = null;
+  }
+}
 
 function getAccentSeed() {
   try {
@@ -72,7 +147,7 @@ function createWindow() {
     minHeight: 640,
     show: false,
     title: 'BoomShare',
-    backgroundColor: '#fbf8fd',
+    backgroundColor: nativeTheme.shouldUseDarkColors ? '#141218' : '#fbf8fd',
     autoHideMenuBar: true,
     webPreferences: {
       preload: path.join(__dirname, 'preload.cjs'),
@@ -87,11 +162,17 @@ function createWindow() {
     if (mainWindow && !mainWindow.isDestroyed()) mainWindow.show();
   });
 
+  mainWindow.on('focus', clearOfferNotification);
+
   mainWindow.on('closed', () => {
+    clearOfferNotification();
     mainWindow = null;
   });
 
   mainWindow.webContents.setWindowOpenHandler(() => ({ action: 'deny' }));
+  mainWindow.webContents.on('will-attach-webview', (event) => {
+    event.preventDefault();
+  });
   mainWindow.webContents.on('will-navigate', (event, url) => {
     const current = mainWindow ? mainWindow.webContents.getURL() : '';
     if (url !== current) event.preventDefault();
@@ -116,24 +197,12 @@ function registerIpc() {
       properties: ['openFile', 'multiSelections'],
     });
     if (result.canceled || !result.filePaths.length) return { files: [] };
-    const files = [];
-    for (const filePath of result.filePaths) {
-      try {
-        const stat = fs.statSync(filePath);
-        if (!stat.isFile()) continue;
-        const name = path.basename(filePath);
-        files.push({
-          id: crypto.randomUUID(),
-          path: filePath,
-          name,
-          size: stat.size,
-          mime: guessMime(name),
-        });
-      } catch {
-        // Skip files that disappeared while the dialog was open.
-      }
-    }
-    return { files };
+    return { files: statFilePaths(result.filePaths) };
+  });
+
+  ipcMain.handle('boom:resolve-paths', (_event, options) => {
+    const paths = options && Array.isArray(options.paths) ? options.paths : [];
+    return { files: statFilePaths(paths) };
   });
 
   ipcMain.handle('boom:start-receive', async (_event, options) => {
@@ -152,6 +221,16 @@ function registerIpc() {
 
   ipcMain.handle('boom:set-device-name', (_event, options) => {
     if (options && typeof options.name === 'string') backend.setDeviceName(options.name);
+  });
+
+  ipcMain.handle('boom:set-auto-accept', (_event, options) => {
+    return { autoAccept: backend.setAutoAccept(Boolean(options && options.enabled)) };
+  });
+
+  ipcMain.handle('boom:respond-offer', (_event, options) => {
+    const id = options && typeof options.id === 'string' ? options.id : '';
+    const accept = Boolean(options && options.accept);
+    return { ok: backend.respondOffer(id, accept) };
   });
 
   ipcMain.handle('boom:discover', async (_event, options) => {
@@ -202,21 +281,58 @@ function registerIpc() {
     } catch {
       throw new Error('Некорректная ссылка.');
     }
-    if (parsed.protocol !== 'https:' || !['github.com', 'objects.githubusercontent.com', 'api.github.com'].includes(parsed.hostname)) {
+    if (
+      parsed.protocol !== 'https:' ||
+      parsed.username ||
+      parsed.password ||
+      !['github.com', 'objects.githubusercontent.com', 'api.github.com'].includes(parsed.hostname)
+    ) {
       throw new Error('Ссылка не разрешена.');
     }
-    await shell.openExternal(url);
+    await shell.openExternal(parsed.toString());
   });
 
   ipcMain.handle('boom:open-file', async (_event, options) => {
     if (!options || typeof options.path !== 'string' || !options.path) return;
-    const error = await shell.openPath(options.path);
+    const target = path.resolve(options.path);
+    let stat;
+    try {
+      stat = fs.statSync(target);
+    } catch {
+      throw new Error('Файл не найден или был перемещён.');
+    }
+    if (!stat.isFile()) throw new Error('Указанный путь не является файлом.');
+    const ext = path.extname(target).toLowerCase();
+    if (DANGEROUS_EXTENSIONS.has(ext)) {
+      if (!mainWindow || mainWindow.isDestroyed()) {
+        throw new Error('Нельзя открыть исполняемый файл без подтверждения.');
+      }
+      const choice = await dialog.showMessageBox(mainWindow, {
+        type: 'warning',
+        title: 'BoomShare — запуск файла',
+        message: `Открыть исполняемый файл «${path.basename(target)}»?`,
+        detail: 'Запускайте только файлы от устройств, которым вы доверяете.',
+        buttons: ['Показать в папке', 'Открыть всё равно', 'Отмена'],
+        defaultId: 0,
+        cancelId: 2,
+        noLink: true,
+      });
+      if (choice.response === 0) {
+        shell.showItemInFolder(target);
+        return;
+      }
+      if (choice.response !== 1) return;
+    }
+    const error = await shell.openPath(target);
     if (error) throw new Error(error);
   });
 
   ipcMain.handle('boom:open-folder', async (_event, options) => {
-    let target = options && typeof options.path === 'string' && options.path ? options.path : backend.getDownloadDir();
-    if (!target) target = backend.getDownloadDir();
+    const raw = options && typeof options.path === 'string' && options.path ? options.path : backend.getDownloadDir();
+    const target = path.resolve(raw || backend.getDownloadDir());
+    if (fs.existsSync(target) && !fs.statSync(target).isDirectory()) {
+      throw new Error('Указанный путь не является папкой.');
+    }
     try {
       fs.mkdirSync(target, { recursive: true });
     } catch {
@@ -227,7 +343,10 @@ function registerIpc() {
   });
 
   ipcMain.handle('boom:reveal-in-folder', (_event, options) => {
-    if (options && typeof options.path === 'string' && options.path) shell.showItemInFolder(options.path);
+    if (!options || typeof options.path !== 'string' || !options.path) return;
+    const target = path.resolve(options.path);
+    if (!fs.existsSync(target)) throw new Error('Файл не найден или был перемещён.');
+    shell.showItemInFolder(target);
   });
 
   ipcMain.handle('boom:choose-folder', async () => {
@@ -262,6 +381,8 @@ if (!gotSingleInstanceLock) {
   app.whenReady().then(() => {
     app.setAppUserModelId(APP_ID);
     Menu.setApplicationMenu(null);
+    session.defaultSession.setPermissionRequestHandler((_webContents, _permission, callback) => callback(false));
+    session.defaultSession.setPermissionCheckHandler(() => false);
 
     backend = createBackend({
       configDir: app.getPath('userData'),
@@ -269,6 +390,37 @@ if (!gotSingleInstanceLock) {
       version: app.getVersion(),
       onEvent: (event) => sendToRenderer('boom:transfer-event', event),
       onReceiveState: (state) => sendToRenderer('boom:receive-state', state),
+      onOffer: (offer) => {
+        if (!Notification.isSupported()) return;
+        if (mainWindow && !mainWindow.isDestroyed() && mainWindow.isFocused() && !mainWindow.isMinimized()) return;
+        try {
+          pendingOfferNoteCount += 1;
+          if (activeOfferNote) {
+            try {
+              activeOfferNote.close();
+            } catch {
+              // Ignore.
+            }
+          }
+          const isBatch = pendingOfferNoteCount > 1;
+          const note = new Notification({
+            title: isBatch ? `Входящие файлы (${pendingOfferNoteCount})` : `Входящий файл от ${offer.peerName}`,
+            body: isBatch ? `Последний: ${offer.fileName} от ${offer.peerName}` : `${offer.fileName} · ${formatBytesShort(offer.fileSize)}`,
+          });
+          note.on('click', () => {
+            clearOfferNotification();
+            if (mainWindow && !mainWindow.isDestroyed()) {
+              if (mainWindow.isMinimized()) mainWindow.restore();
+              mainWindow.show();
+              mainWindow.focus();
+            }
+          });
+          activeOfferNote = note;
+          note.show();
+        } catch {
+          // OS notifications are optional.
+        }
+      },
     });
 
     registerIpc();

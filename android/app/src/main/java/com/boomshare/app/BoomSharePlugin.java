@@ -67,6 +67,7 @@ import java.net.NetworkInterface;
 import java.net.NoRouteToHostException;
 import java.net.Socket;
 import java.net.SocketTimeoutException;
+import java.net.URI;
 import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
 import java.util.Enumeration;
@@ -86,7 +87,11 @@ import java.util.regex.Pattern;
     permissions = {
         @Permission(
             alias = "bluetooth",
-            strings = {Manifest.permission.BLUETOOTH_SCAN, Manifest.permission.BLUETOOTH_CONNECT, Manifest.permission.ACCESS_FINE_LOCATION}
+            strings = {Manifest.permission.BLUETOOTH_SCAN, Manifest.permission.BLUETOOTH_CONNECT}
+        ),
+        @Permission(
+            alias = "bluetoothLegacy",
+            strings = {Manifest.permission.ACCESS_FINE_LOCATION}
         ),
         @Permission(alias = "notifications", strings = {Manifest.permission.POST_NOTIFICATIONS}),
         @Permission(alias = "localNetwork", strings = {Manifest.permission.ACCESS_LOCAL_NETWORK})
@@ -96,6 +101,7 @@ public class BoomSharePlugin extends Plugin {
 
     public static final String PREFS = "boomshare";
     public static final String KEY_NAME = "device_name";
+    public static final String KEY_AUTO_ACCEPT = "auto_accept";
     private static final String KEY_DEVICE_ID = "device_id";
     private static final String DISCOVER_REQUEST = "BOOMSHARE_DISCOVER_V1";
     private static final String DISCOVER_REPLY_PREFIX = "BOOMSHARE_HERE_V1 ";
@@ -107,8 +113,9 @@ public class BoomSharePlugin extends Plugin {
     private final Map<String, Closeable> activeOutgoing = new ConcurrentHashMap<>();
     private final Map<String, Boolean> cancelledOutgoing = new ConcurrentHashMap<>();
     private final List<PendingRequest> pendingLocal = new ArrayList<>();
+    private final List<PendingRequest> pendingBt = new ArrayList<>();
     private boolean localPermissionInFlight = false;
-    private String pendingBtAction = null;
+    private boolean btPermissionInFlight = false;
     private volatile boolean scanning = false;
     private boolean receiverRegistered = false;
 
@@ -132,7 +139,7 @@ public class BoomSharePlugin extends Plugin {
             if (intent == null || intent.getAction() == null) return;
             String action = intent.getAction();
             if (BluetoothDevice.ACTION_FOUND.equals(action)) {
-                BluetoothDevice device = intent.getParcelableExtra(BluetoothDevice.EXTRA_DEVICE);
+                BluetoothDevice device = getBluetoothDeviceExtra(intent);
                 if (device != null) emitBluetoothDevice(device);
             } else if (BluetoothAdapter.ACTION_DISCOVERY_FINISHED.equals(action)) {
                 scanning = false;
@@ -142,10 +149,10 @@ public class BoomSharePlugin extends Plugin {
                 int state = intent.getIntExtra(BluetoothAdapter.EXTRA_STATE, BluetoothAdapter.ERROR);
                 boolean enabled = state == BluetoothAdapter.STATE_ON;
                 if (!enabled && state != BluetoothAdapter.STATE_TURNING_ON) scanning = false;
-                emitBluetoothState(true, state == BluetoothAdapter.STATE_ON, scanning, null);
+                emitBluetoothState(true, enabled, scanning, null);
                 if (enabled) restartBtListenerIfRunning();
             } else if (BluetoothDevice.ACTION_BOND_STATE_CHANGED.equals(action)) {
-                BluetoothDevice device = intent.getParcelableExtra(BluetoothDevice.EXTRA_DEVICE);
+                BluetoothDevice device = getBluetoothDeviceExtra(intent);
                 if (device != null) emitBluetoothDevice(device);
             }
         }
@@ -172,6 +179,7 @@ public class BoomSharePlugin extends Plugin {
 
     @Override
     protected void handleOnDestroy() {
+        mainHandler.removeCallbacksAndMessages(null);
         if (instance == this) instance = null;
         TransferBus.removeListener(busListener);
         if (receiverRegistered) {
@@ -249,7 +257,7 @@ public class BoomSharePlugin extends Plugin {
 
     private String cleanName(String value) {
         if (value == null) return "";
-        String name = value.trim();
+        String name = value.replaceAll("[\\x00-\\x1F\\x7F]+", " ").trim();
         return name.length() > 40 ? name.substring(0, 40) : name;
     }
 
@@ -296,28 +304,19 @@ public class BoomSharePlugin extends Plugin {
         return result;
     }
 
-    private List<String> getLocalIps() {
-        List<String> result = new ArrayList<>();
-        try {
-            Enumeration<NetworkInterface> interfaces = NetworkInterface.getNetworkInterfaces();
-            while (interfaces != null && interfaces.hasMoreElements()) {
-                NetworkInterface nif = interfaces.nextElement();
-                if (!nif.isUp() || nif.isLoopback()) continue;
-                String lowerName = nif.getName().toLowerCase(Locale.ROOT);
-                if (lowerName.startsWith("rmnet") || lowerName.startsWith("dummy") || lowerName.startsWith("tun") || lowerName.startsWith("ppp")) continue;
-                Enumeration<InetAddress> addresses = nif.getInetAddresses();
-                while (addresses.hasMoreElements()) {
-                    InetAddress address = addresses.nextElement();
-                    if (address instanceof Inet4Address && !address.isLoopbackAddress() && !address.isLinkLocalAddress()) {
-                        String ip = address.getHostAddress();
-                        if (ip != null && !result.contains(ip)) result.add(ip);
-                    }
-                }
-            }
-        } catch (Exception ignored) {
-            // No network information.
+    private BluetoothDevice getBluetoothDeviceExtra(Intent intent) {
+        if (Build.VERSION.SDK_INT >= 33) {
+            return intent.getParcelableExtra(BluetoothDevice.EXTRA_DEVICE, BluetoothDevice.class);
         }
-        return result;
+        return intent.getParcelableExtra(BluetoothDevice.EXTRA_DEVICE);
+    }
+
+    private String bluetoothPermissionAlias() {
+        return Build.VERSION.SDK_INT >= 31 ? "bluetooth" : "bluetoothLegacy";
+    }
+
+    private List<String> getLocalIps() {
+        return TransferServer.getLocalIpsSorted();
     }
 
     private String getDynamicSeed() {
@@ -343,6 +342,39 @@ public class BoomSharePlugin extends Plugin {
         }
     }
 
+    private static String sanitizeHeaderValue(String value) {
+        if (value == null) return "";
+        return value.replaceAll("[\\x00-\\x1F\\x7F]+", " ").replaceAll("\\s+", " ").trim();
+    }
+
+    private static String normalizeHost(String host) {
+        String clean = sanitizeHeaderValue(host);
+        if (clean.startsWith("[") && clean.endsWith("]") && clean.length() > 2) {
+            return clean.substring(1, clean.length() - 1);
+        }
+        return clean;
+    }
+
+    private static String cleanDisplayIp(String ip) {
+        if (ip == null) return "";
+        return ip.startsWith("::ffff:") ? ip.substring(7) : ip;
+    }
+
+    private static boolean isAllowedGithubUrl(String rawUrl) {
+        if (rawUrl == null || rawUrl.isEmpty()) return false;
+        try {
+            URI uri = new URI(rawUrl);
+            if (!"https".equalsIgnoreCase(uri.getScheme())) return false;
+            if (uri.getUserInfo() != null && !uri.getUserInfo().isEmpty()) return false;
+            String host = uri.getHost();
+            if (host == null) return false;
+            String lower = host.toLowerCase(Locale.ROOT);
+            return "github.com".equals(lower) || "objects.githubusercontent.com".equals(lower) || "api.github.com".equals(lower);
+        } catch (Exception ignored) {
+            return false;
+        }
+    }
+
     private static String guessMime(String name) {
         String lower = name == null ? "" : name.toLowerCase(Locale.ROOT);
         int dot = lower.lastIndexOf('.');
@@ -353,24 +385,41 @@ public class BoomSharePlugin extends Plugin {
             case "png": return "image/png";
             case "gif": return "image/gif";
             case "webp": return "image/webp";
+            case "avif": return "image/avif";
+            case "bmp": return "image/bmp";
             case "heic": return "image/heic";
+            case "svg": return "image/svg+xml";
             case "mp4": return "video/mp4";
             case "mkv": return "video/x-matroska";
             case "mov": return "video/quicktime";
+            case "avi": return "video/x-msvideo";
             case "webm": return "video/webm";
+            case "3gp": return "video/3gpp";
             case "mp3": return "audio/mpeg";
             case "flac": return "audio/flac";
             case "wav": return "audio/wav";
             case "m4a": return "audio/mp4";
+            case "aac": return "audio/aac";
             case "ogg": return "audio/ogg";
             case "pdf": return "application/pdf";
             case "zip": return "application/zip";
             case "rar": return "application/vnd.rar";
             case "7z": return "application/x-7z-compressed";
+            case "tar": return "application/x-tar";
+            case "gz": return "application/gzip";
             case "apk": return "application/vnd.android.package-archive";
             case "txt": return "text/plain";
+            case "md": return "text/markdown";
             case "json": return "application/json";
+            case "xml": return "application/xml";
             case "csv": return "text/csv";
+            case "rtf": return "application/rtf";
+            case "doc": return "application/msword";
+            case "docx": return "application/vnd.openxmlformats-officedocument.wordprocessingml.document";
+            case "xls": return "application/vnd.ms-excel";
+            case "xlsx": return "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet";
+            case "ppt": return "application/vnd.ms-powerpoint";
+            case "pptx": return "application/vnd.openxmlformats-officedocument.presentationml.presentation";
             default: return "application/octet-stream";
         }
     }
@@ -398,12 +447,14 @@ public class BoomSharePlugin extends Plugin {
 
     private long resolveSize(String uriString, long declared) {
         if (declared > 0) return declared;
-        try (AssetFileDescriptor afd = getContext().getContentResolver().openAssetFileDescriptor(Uri.parse(uriString), "r")) {
+        Context ctx = getContext();
+        if (ctx == null) return declared >= 0 ? declared : -1;
+        try (AssetFileDescriptor afd = ctx.getContentResolver().openAssetFileDescriptor(Uri.parse(uriString), "r")) {
             if (afd != null && afd.getLength() >= 0) return afd.getLength();
         } catch (Exception ignored) {
             // Unknown size.
         }
-        return declared;
+        return declared >= 0 ? declared : -1;
     }
 
     // -------------------------------------------------------------- Init
@@ -418,8 +469,23 @@ public class BoomSharePlugin extends Plugin {
         String seed = getDynamicSeed();
         if (seed != null) result.put("dynamicSeed", seed);
         result.put("receiveRunning", BoomShareService.isReceiveRunning());
+        Context ctx = getContext();
+        boolean autoAccept = ctx != null && ctx.getSharedPreferences(PREFS, Context.MODE_PRIVATE).getBoolean(KEY_AUTO_ACCEPT, false);
+        result.put("autoAccept", autoAccept);
         result.put("network", getNetworkInfoNow());
         restartBtListenerIfRunning();
+        call.resolve(result);
+    }
+
+    @PluginMethod
+    public void setAutoAccept(PluginCall call) {
+        boolean enabled = Boolean.TRUE.equals(call.getBoolean("enabled", false));
+        Context ctx = getContext();
+        if (ctx != null) {
+            ctx.getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit().putBoolean(KEY_AUTO_ACCEPT, enabled).apply();
+        }
+        JSObject result = new JSObject();
+        result.put("autoAccept", enabled);
         call.resolve(result);
     }
 
@@ -628,6 +694,8 @@ public class BoomSharePlugin extends Plugin {
                     while (interfaces != null && interfaces.hasMoreElements()) {
                         NetworkInterface nif = interfaces.nextElement();
                         if (!nif.isUp() || nif.isLoopback()) continue;
+                        String lowerName = nif.getName().toLowerCase(Locale.ROOT);
+                        if (lowerName.startsWith("rmnet") || lowerName.startsWith("dummy") || lowerName.startsWith("tun") || lowerName.startsWith("tap") || lowerName.startsWith("ppp")) continue;
                         for (InterfaceAddress address : nif.getInterfaceAddresses()) {
                             InetAddress broadcast = address.getBroadcast();
                             if (broadcast != null && !targets.contains(broadcast)) targets.add(broadcast);
@@ -643,10 +711,23 @@ public class BoomSharePlugin extends Plugin {
                         // Some interfaces reject broadcast.
                     }
                 }
-                long deadline = System.currentTimeMillis() + 1700;
+                long startedAt = System.currentTimeMillis();
+                long deadline = startedAt + 1700;
+                long secondBurstAt = startedAt + 450;
+                boolean secondBurstSent = false;
                 byte[] buffer = new byte[4096];
                 String selfId = getDeviceId(getContext());
                 while (System.currentTimeMillis() < deadline) {
+                    if (!secondBurstSent && System.currentTimeMillis() >= secondBurstAt) {
+                        secondBurstSent = true;
+                        for (InetAddress target : targets) {
+                            try {
+                                socket.send(new DatagramPacket(request, request.length, target, TransferServer.DISCOVERY_PORT));
+                            } catch (Exception ignored) {
+                                // Best-effort retry burst.
+                            }
+                        }
+                    }
                     DatagramPacket packet = new DatagramPacket(buffer, buffer.length);
                     try {
                         socket.receive(packet);
@@ -664,8 +745,10 @@ public class BoomSharePlugin extends Plugin {
                         int port = data.optInt("port", 0);
                         if (id.isEmpty() || id.equals(selfId) || port <= 0 || port > 65535) continue;
                         if (packet.getAddress() == null) continue;
-                        String host = packet.getAddress().getHostAddress();
-                        String name = data.optString("name", "Устройство");
+                        String host = cleanDisplayIp(packet.getAddress().getHostAddress());
+                        String name = sanitizeHeaderValue(data.optString("name", "Устройство"));
+                        if (name.length() > 64) name = name.substring(0, 64);
+                        if (name.isEmpty()) name = "Устройство";
                         String kind = "pc".equals(data.optString("deviceType")) ? "computer" : "phone";
                         peers.put(id, peerJson(id, name, host, port, "wifi", kind, null, null));
                     } catch (Exception ignored) {
@@ -703,13 +786,15 @@ public class BoomSharePlugin extends Plugin {
     }
 
     private JSONObject probeHost(String host, int port) {
-        if (host.isEmpty() || port < 1 || port > 65535) return null;
+        String cleanHost = normalizeHost(host);
+        if (cleanHost.isEmpty() || port < 1 || port > 65535) return null;
         Socket socket = null;
         try {
             socket = new Socket();
-            socket.connect(new InetSocketAddress(host, port), 2500);
+            socket.connect(new InetSocketAddress(cleanHost, port), 2500);
             socket.setSoTimeout(3000);
-            String request = "GET /api/ping HTTP/1.1\r\nHost: " + host + ":" + port + "\r\nConnection: close\r\n\r\n";
+            String hostHeader = cleanHost.contains(":") ? "[" + cleanHost + "]" : cleanHost;
+            String request = "GET /api/ping HTTP/1.1\r\nHost: " + hostHeader + ":" + port + "\r\nConnection: close\r\n\r\n";
             OutputStream out = socket.getOutputStream();
             out.write(request.getBytes(StandardCharsets.US_ASCII));
             out.flush();
@@ -725,9 +810,13 @@ public class BoomSharePlugin extends Plugin {
             String body = readResponseBody(in, headers);
             if (body == null) return null;
             JSONObject data = new JSONObject(body);
-            if (!"BoomShare".equals(data.optString("app")) || data.optString("id").isEmpty()) return null;
+            String id = data.optString("id");
+            if (!"BoomShare".equals(data.optString("app")) || id.isEmpty() || id.equals(getDeviceId(getContext()))) return null;
+            String name = sanitizeHeaderValue(data.optString("name", "Устройство"));
+            if (name.length() > 64) name = name.substring(0, 64);
+            if (name.isEmpty()) name = "Устройство";
             String kind = "pc".equals(data.optString("deviceType")) ? "computer" : "phone";
-            return peerJson(data.optString("id"), data.optString("name", "Устройство"), host, port, "wifi", kind, null, null);
+            return peerJson(id, name, cleanDisplayIp(cleanHost), port, "wifi", kind, null, null);
         } catch (Exception ignored) {
             return null;
         } finally {
@@ -816,6 +905,7 @@ public class BoomSharePlugin extends Plugin {
             call.resolve();
             return;
         }
+        if (cancelledOutgoing.size() >= 256) cancelledOutgoing.clear();
         cancelledOutgoing.put(id, Boolean.TRUE);
         Closeable active = activeOutgoing.remove(id);
         if (active != null) closeQuietly(active);
@@ -835,6 +925,10 @@ public class BoomSharePlugin extends Plugin {
     }
 
     private void emitTransfer(String id, String batchId, String direction, String transport, String status, String fileName, long fileSize, long bytes, String mime, String peerName, String host, String error, String uri, String path) {
+        emitTransfer(id, batchId, direction, transport, status, fileName, fileSize, bytes, mime, peerName, host, error, uri, path, false);
+    }
+
+    private void emitTransfer(String id, String batchId, String direction, String transport, String status, String fileName, long fileSize, long bytes, String mime, String peerName, String host, String error, String uri, String path, boolean waiting) {
         JSONObject event = new JSONObject();
         try {
             event.put("id", id);
@@ -842,6 +936,7 @@ public class BoomSharePlugin extends Plugin {
             event.put("direction", direction);
             event.put("transport", transport);
             event.put("status", status);
+            if (waiting) event.put("waiting", true);
             event.put("fileName", fileName);
             event.put("fileSize", fileSize);
             event.put("bytes", bytes);
@@ -861,10 +956,10 @@ public class BoomSharePlugin extends Plugin {
     private void sendWifiItem(String id, String batchId, JSONObject peer, String senderName, JSONObject item) {
         String fileName = item.optString("name", "file");
         if (fileName.isEmpty()) fileName = "file";
-        String mime = item.optString("mime", "application/octet-stream");
+        String mime = sanitizeHeaderValue(item.optString("mime", "application/octet-stream"));
         if (mime.isEmpty()) mime = "application/octet-stream";
         String uriString = item.optString("uri", "");
-        String host = peer.optString("host", "");
+        String host = normalizeHost(peer.optString("host", ""));
         int port = peer.optInt("port", 0);
         String peerName = peer.optString("name", "Устройство");
         if (peerName.isEmpty()) peerName = "Устройство";
@@ -876,12 +971,14 @@ public class BoomSharePlugin extends Plugin {
         boolean done = false;
         long bytes = 0;
         long lastEmit = 0;
-        emitTransfer(id, batchId, "send", "wifi", "started", fileName, size, 0, mime, peerName, host, null, null, null);
+        emitTransfer(id, batchId, "send", "wifi", "started", fileName, size, 0, mime, peerName, host, null, null, null, size > 0);
         try {
+            Context ctx = getContext();
+            if (ctx == null) throw new IOException("Приложение недоступно.");
             if (uriString.isEmpty()) throw new IOException("Файл недоступен для чтения.");
             size = resolveSize(uriString, size);
-            if (size <= 0) throw new IOException("Не удалось определить размер файла.");
-            source = getContext().getContentResolver().openInputStream(Uri.parse(uriString));
+            if (size < 0) throw new IOException("Не удалось определить размер файла.");
+            source = ctx.getContentResolver().openInputStream(Uri.parse(uriString));
             if (source == null) throw new IOException("Файл недоступен для чтения.");
 
             socket = new Socket();
@@ -891,20 +988,38 @@ public class BoomSharePlugin extends Plugin {
             socket.setSoTimeout(150000);
             socket.setTcpNoDelay(true);
             out = new BufferedOutputStream(socket.getOutputStream(), 128 * 1024);
+            BufferedInputStream in = new BufferedInputStream(socket.getInputStream());
 
+            String safeTransferId = sanitizeHeaderValue(id);
+            String safeDeviceId = sanitizeHeaderValue(getDeviceId(getContext()));
+            String hostHeader = host.contains(":") && !host.startsWith("[") ? "[" + host + "]" : host;
+            boolean useExpectContinue = size > 0;
             String header = "POST /api/upload HTTP/1.1\r\n"
-                + "Host: " + host + ":" + port + "\r\n"
+                + "Host: " + hostHeader + ":" + port + "\r\n"
                 + "Content-Type: " + mime + "\r\n"
                 + "Content-Length: " + size + "\r\n"
+                + (useExpectContinue ? "Expect: 100-continue\r\n" : "")
                 + "Connection: close\r\n"
-                + "X-Boom-Id: " + getDeviceId(getContext()) + "\r\n"
+                + "X-Boom-Id: " + safeDeviceId + "\r\n"
                 + "X-Boom-Name: " + encodeHeader(senderName) + "\r\n"
                 + "X-Boom-File-Name: " + encodeHeader(fileName) + "\r\n"
                 + "X-Boom-File-Size: " + size + "\r\n"
                 + "X-Boom-Mime: " + encodeHeader(mime) + "\r\n"
-                + "X-Boom-Transfer-Id: " + id + "\r\n\r\n";
+                + "X-Boom-Transfer-Id: " + safeTransferId + "\r\n\r\n";
             out.write(header.getBytes(StandardCharsets.UTF_8));
             out.flush();
+
+            if (useExpectContinue) {
+                String interimLine = readLine(in, 2048);
+                if (interimLine == null) throw new IOException("Соединение прервано.");
+                int interimCode = parseStatusCode(interimLine);
+                Map<String, String> interimHeaders = readHeaders(in);
+                if (interimCode != 100) {
+                    throw new IOException(extractServerError(in, interimHeaders));
+                }
+                if (cancelledOutgoing.containsKey(id)) throw new IOException("cancelled");
+                emitTransfer(id, batchId, "send", "wifi", "started", fileName, size, 0, mime, peerName, host, null, null, null, false);
+            }
 
             byte[] buffer = new byte[128 * 1024];
             int read;
@@ -914,44 +1029,22 @@ public class BoomSharePlugin extends Plugin {
                 long now = System.currentTimeMillis();
                 if (now - lastEmit >= 100) {
                     lastEmit = now;
-                    emitTransfer(id, batchId, "send", "wifi", "progress", fileName, size, bytes, mime, peerName, host, null, null, null);
+                    emitTransfer(id, batchId, "send", "wifi", "progress", fileName, size, bytes, mime, peerName, host, null, null, null, false);
                 }
                 if (cancelledOutgoing.containsKey(id)) throw new IOException("cancelled");
             }
             out.flush();
             if (bytes != size) throw new IOException("Размер файла изменился во время отправки.");
 
-            BufferedInputStream in = new BufferedInputStream(socket.getInputStream());
             String statusLine = readLine(in, 2048);
             if (statusLine == null) throw new IOException("Соединение прервано.");
-            String[] statusParts = statusLine.split(" ");
-            int statusCode = 0;
-            try {
-                statusCode = Integer.parseInt(statusParts.length > 1 ? statusParts[1] : "0");
-            } catch (Exception ignored) {
-                statusCode = 0;
-            }
-            Map<String, String> responseHeaders = new HashMap<>();
-            String line;
-            while ((line = readLine(in, 4096)) != null && !line.isEmpty()) {
-                int colon = line.indexOf(':');
-                if (colon > 0) responseHeaders.put(line.substring(0, colon).trim().toLowerCase(Locale.ROOT), line.substring(colon + 1).trim());
-            }
+            int statusCode = parseStatusCode(statusLine);
+            Map<String, String> responseHeaders = readHeaders(in);
             if (statusCode != 200) {
-                String message = "Устройство отклонило файл.";
-                String body = readResponseBody(in, responseHeaders);
-                if (body != null && !body.isEmpty()) {
-                    try {
-                        String serverError = new JSONObject(body).optString("error", "");
-                        if (!serverError.isEmpty()) message = serverError;
-                    } catch (Exception ignored) {
-                        // Keep the generic message.
-                    }
-                }
-                throw new IOException(message);
+                throw new IOException(extractServerError(in, responseHeaders));
             }
             done = true;
-            emitTransfer(id, batchId, "send", "wifi", "done", fileName, size, bytes, mime, peerName, host, null, null, null);
+            emitTransfer(id, batchId, "send", "wifi", "done", fileName, size, bytes, mime, peerName, host, null, null, null, false);
         } catch (Exception error) {
             if (!done) {
                 boolean cancelled = cancelledOutgoing.remove(id) != null || "cancelled".equals(error.getMessage());
@@ -968,6 +1061,39 @@ public class BoomSharePlugin extends Plugin {
             closeQuietly(out);
             closeQuietly(socket);
         }
+    }
+
+    private static int parseStatusCode(String statusLine) {
+        String[] statusParts = statusLine.split(" ");
+        try {
+            return Integer.parseInt(statusParts.length > 1 ? statusParts[1] : "0");
+        } catch (Exception ignored) {
+            return 0;
+        }
+    }
+
+    private static Map<String, String> readHeaders(InputStream in) throws IOException {
+        Map<String, String> headers = new HashMap<>();
+        String line;
+        while ((line = readLine(in, 4096)) != null && !line.isEmpty()) {
+            int colon = line.indexOf(':');
+            if (colon > 0) headers.put(line.substring(0, colon).trim().toLowerCase(Locale.ROOT), line.substring(colon + 1).trim());
+        }
+        return headers;
+    }
+
+    private static String extractServerError(InputStream in, Map<String, String> responseHeaders) {
+        String message = "Устройство отклонило файл.";
+        String body = readResponseBody(in, responseHeaders);
+        if (body != null && !body.isEmpty()) {
+            try {
+                String serverError = new JSONObject(body).optString("error", "");
+                if (!serverError.isEmpty()) message = serverError;
+            } catch (Exception ignored) {
+                // Keep the generic message.
+            }
+        }
+        return message;
     }
 
     private void sendBluetoothItem(String id, String batchId, JSONObject peer, String senderName, JSONObject item) {
@@ -990,9 +1116,11 @@ public class BoomSharePlugin extends Plugin {
         emitTransfer(id, batchId, "send", "bluetooth", "started", fileName, size, 0, mime, peerName, address, null, null, null);
         try {
             if (!hasBluetoothConnectPermission()) throw new SecurityException("permission");
+            Context ctx = getContext();
+            if (ctx == null) throw new IOException("Приложение недоступно.");
             if (uriString.isEmpty()) throw new IOException("Файл недоступен для чтения.");
             size = resolveSize(uriString, size);
-            if (size <= 0) throw new IOException("Не удалось определить размер файла.");
+            if (size < 0) throw new IOException("Не удалось определить размер файла.");
             BluetoothAdapter adapter = BluetoothAdapter.getDefaultAdapter();
             if (adapter == null) throw new IOException("Bluetooth не поддерживается на этом устройстве.");
             if (!adapter.isEnabled()) throw new IOException("Bluetooth выключен.");
@@ -1003,7 +1131,7 @@ public class BoomSharePlugin extends Plugin {
             } catch (Exception ignored) {
                 // Discovery is not running.
             }
-            source = getContext().getContentResolver().openInputStream(Uri.parse(uriString));
+            source = ctx.getContentResolver().openInputStream(Uri.parse(uriString));
             if (source == null) throw new IOException("Файл недоступен для чтения.");
 
             socket = device.createRfcommSocketToServiceRecord(BT_UUID);
@@ -1113,7 +1241,7 @@ public class BoomSharePlugin extends Plugin {
                 if (clip != null) {
                     for (int i = 0; i < clip.getItemCount(); i++) {
                         Uri uri = clip.getItemAt(i).getUri();
-                        if (uri != null) uris.add(uri);
+                        if (uri != null && !uris.contains(uri)) uris.add(uri);
                     }
                 } else if (data.getData() != null) {
                     uris.add(data.getData());
@@ -1283,13 +1411,25 @@ public class BoomSharePlugin extends Plugin {
             File[] old = dir.listFiles();
             if (old != null) {
                 for (File item : old) {
-                    if (item.isFile() && item.lastModified() < cutoff) {
+                    if (item.lastModified() < cutoff) {
+                        if (item.isDirectory()) {
+                            File[] children = item.listFiles();
+                            if (children != null) {
+                                for (File child : children) {
+                                    //noinspection ResultOfMethodCallIgnored
+                                    child.delete();
+                                }
+                            }
+                        }
                         //noinspection ResultOfMethodCallIgnored
                         item.delete();
                     }
                 }
             }
-            File target = new File(dir, displayName);
+            String slotName = Integer.toHexString(source.toString().hashCode());
+            File slotDir = new File(dir, slotName);
+            if (!slotDir.exists() && !slotDir.mkdirs()) return null;
+            File target = new File(slotDir, displayName);
             try (InputStream in = ctx.getContentResolver().openInputStream(source)) {
                 if (in == null) return null;
                 try (OutputStream out = new java.io.FileOutputStream(target)) {
@@ -1346,32 +1486,64 @@ public class BoomSharePlugin extends Plugin {
         new Thread(() -> {
             HttpURLConnection connection = null;
             try {
-                URL url = new URL("https://github.com/bogdangotj/BoomShare/releases/latest");
-                connection = (HttpURLConnection) url.openConnection();
-                connection.setInstanceFollowRedirects(true);
+                Pattern tagPattern = Pattern.compile("/releases/tag/(v?\\d[^/?#\"\\s]*)");
+                String tag = null;
+                String finalUrl = "";
+
+                // Probe the redirect Location first to avoid downloading the release page HTML.
+                URL latestUrl = new URL("https://github.com/bogdangotj/BoomShare/releases/latest");
+                connection = (HttpURLConnection) latestUrl.openConnection();
+                connection.setInstanceFollowRedirects(false);
                 connection.setConnectTimeout(10000);
                 connection.setReadTimeout(10000);
                 connection.setRequestProperty("User-Agent", "BoomShare");
                 connection.setRequestMethod("GET");
                 int code = connection.getResponseCode();
-                String finalUrl = connection.getURL() != null ? connection.getURL().toString() : "";
-                if (code >= 400) throw new IOException("GitHub ответил ошибкой " + code + ".");
-                StringBuilder html = new StringBuilder();
-                try (InputStream stream = connection.getInputStream()) {
-                    byte[] chunk = new byte[8192];
-                    int read;
-                    while (html.length() < 512 * 1024 && (read = stream.read(chunk)) != -1) {
-                        html.append(new String(chunk, 0, read, StandardCharsets.UTF_8));
+                String location = connection.getHeaderField("Location");
+                if (location != null && !location.isEmpty()) {
+                    Matcher locMatcher = tagPattern.matcher(location);
+                    if (locMatcher.find()) {
+                        tag = java.net.URLDecoder.decode(locMatcher.group(1), "UTF-8");
+                        finalUrl = location.startsWith("http") ? location : "https://github.com" + location;
                     }
                 }
-                Matcher matcher = Pattern.compile("/releases/tag/(v?\\d[^/?#\"\\s]*)").matcher(finalUrl + " " + html);
-                if (!matcher.find()) throw new IOException("Релизы пока не опубликованы.");
-                String tag = java.net.URLDecoder.decode(matcher.group(1), "UTF-8");
+                if (tag == null) {
+                    connection.disconnect();
+                    connection = (HttpURLConnection) latestUrl.openConnection();
+                    connection.setInstanceFollowRedirects(true);
+                    connection.setConnectTimeout(10000);
+                    connection.setReadTimeout(10000);
+                    connection.setRequestProperty("User-Agent", "BoomShare");
+                    connection.setRequestMethod("GET");
+                    code = connection.getResponseCode();
+                    finalUrl = connection.getURL() != null ? connection.getURL().toString() : "";
+                    if (code == 404) throw new IOException("Релизы пока не опубликованы.");
+                    if (code >= 400) throw new IOException("GitHub ответил ошибкой " + code + ".");
+                    Matcher urlMatcher = tagPattern.matcher(finalUrl);
+                    if (urlMatcher.find()) {
+                        tag = java.net.URLDecoder.decode(urlMatcher.group(1), "UTF-8");
+                    } else {
+                        ByteArrayOutputStream buffer = new ByteArrayOutputStream(16384);
+                        try (InputStream stream = connection.getInputStream()) {
+                            byte[] chunk = new byte[8192];
+                            int read;
+                            while (buffer.size() < 512 * 1024 && (read = stream.read(chunk)) != -1) {
+                                buffer.write(chunk, 0, read);
+                            }
+                        }
+                        String html = new String(buffer.toByteArray(), StandardCharsets.UTF_8);
+                        Matcher htmlMatcher = tagPattern.matcher(html);
+                        if (htmlMatcher.find()) {
+                            tag = java.net.URLDecoder.decode(htmlMatcher.group(1), "UTF-8");
+                        }
+                    }
+                }
+                if (tag == null || tag.isEmpty()) throw new IOException("Релизы пока не опубликованы.");
                 String version = tag.startsWith("v") || tag.startsWith("V") ? tag.substring(1) : tag;
                 JSObject result = new JSObject();
                 result.put("tag", tag);
                 result.put("version", version);
-                result.put("url", !finalUrl.isEmpty() && finalUrl.contains("/releases/tag/") ? finalUrl : "https://github.com/bogdangotj/BoomShare/releases/tag/" + tag);
+                result.put("url", !finalUrl.isEmpty() && finalUrl.contains("/releases/tag/") ? finalUrl : "https://github.com/bogdangotj/BoomShare/releases/tag/" + encodeHeader(tag));
                 call.resolve(result);
             } catch (Exception error) {
                 String message = error.getMessage() != null && !error.getMessage().isEmpty() ? error.getMessage() : "Не удалось проверить обновления.";
@@ -1386,7 +1558,7 @@ public class BoomSharePlugin extends Plugin {
     public void openUrl(PluginCall call) {
         String url = call.getString("url");
         Context ctx = getContext();
-        if (ctx == null || url == null || !(url.startsWith("https://") || url.startsWith("http://"))) {
+        if (ctx == null || !isAllowedGithubUrl(url)) {
             call.reject("Некорректная ссылка.", "BAD_REQUEST");
             return;
         }
@@ -1400,30 +1572,34 @@ public class BoomSharePlugin extends Plugin {
         }
     }
 
+    private long enqueueApkDownload(DownloadManager manager, String url, String rawName) {
+        String fileName = rawName != null && !rawName.isEmpty() ? rawName.replaceAll("[^A-Za-z0-9._-]", "_") : "BoomShare-update.apk";
+        if (!fileName.toLowerCase(Locale.ROOT).endsWith(".apk")) fileName = fileName + ".apk";
+        DownloadManager.Request request = new DownloadManager.Request(Uri.parse(url));
+        request.setTitle(fileName);
+        request.setDescription("Обновление BoomShare");
+        request.setMimeType("application/vnd.android.package-archive");
+        request.setNotificationVisibility(DownloadManager.Request.VISIBILITY_VISIBLE_NOTIFY_COMPLETED);
+        request.setDestinationInExternalPublicDir(Environment.DIRECTORY_DOWNLOADS, fileName);
+        return manager.enqueue(request);
+    }
+
     @PluginMethod
     public void downloadUpdate(PluginCall call) {
         String url = call.getString("url");
         String rawName = call.getString("fileName");
         Context ctx = getContext();
-        if (ctx == null || url == null || !url.startsWith("https://")) {
+        if (ctx == null || !isAllowedGithubUrl(url)) {
             call.reject("Некорректная ссылка обновления.", "BAD_REQUEST");
             return;
         }
-        String fileName = rawName != null && !rawName.isEmpty() ? rawName.replaceAll("[^A-Za-z0-9._-]", "_") : "BoomShare-update.apk";
-        if (!fileName.toLowerCase(Locale.ROOT).endsWith(".apk")) fileName = fileName + ".apk";
         try {
             DownloadManager manager = (DownloadManager) ctx.getSystemService(Context.DOWNLOAD_SERVICE);
             if (manager == null) {
                 call.reject("Загрузка недоступна на этом устройстве.", "DOWNLOAD_FAILED");
                 return;
             }
-            DownloadManager.Request request = new DownloadManager.Request(Uri.parse(url));
-            request.setTitle(fileName);
-            request.setDescription("Обновление BoomShare");
-            request.setMimeType("application/vnd.android.package-archive");
-            request.setNotificationVisibility(DownloadManager.Request.VISIBILITY_VISIBLE_NOTIFY_COMPLETED);
-            request.setDestinationInExternalPublicDir(Environment.DIRECTORY_DOWNLOADS, fileName);
-            long downloadId = manager.enqueue(request);
+            long downloadId = enqueueApkDownload(manager, url, rawName);
             JSObject result = new JSObject();
             result.put("id", downloadId);
             call.resolve(result);
@@ -1437,7 +1613,7 @@ public class BoomSharePlugin extends Plugin {
         String url = call.getString("url");
         String rawName = call.getString("fileName");
         Context ctx = getContext();
-        if (ctx == null || url == null || !url.startsWith("https://")) {
+        if (ctx == null || !isAllowedGithubUrl(url)) {
             call.reject("Некорректная ссылка обновления.", "BAD_REQUEST");
             return;
         }
@@ -1454,25 +1630,18 @@ public class BoomSharePlugin extends Plugin {
                 return;
             }
         }
-        String fileName = rawName != null && !rawName.isEmpty() ? rawName.replaceAll("[^A-Za-z0-9._-]", "_") : "BoomShare-update.apk";
-        if (!fileName.toLowerCase(Locale.ROOT).endsWith(".apk")) fileName = fileName + ".apk";
         try {
             DownloadManager manager = (DownloadManager) ctx.getSystemService(Context.DOWNLOAD_SERVICE);
             if (manager == null) {
                 call.reject("Загрузка недоступна на этом устройстве.", "DOWNLOAD_FAILED");
                 return;
             }
-            DownloadManager.Request request = new DownloadManager.Request(Uri.parse(url));
-            request.setTitle(fileName);
-            request.setDescription("Обновление BoomShare");
-            request.setMimeType("application/vnd.android.package-archive");
-            request.setNotificationVisibility(DownloadManager.Request.VISIBILITY_VISIBLE_NOTIFY_COMPLETED);
-            request.setDestinationInExternalPublicDir(Environment.DIRECTORY_DOWNLOADS, fileName);
-            long downloadId = manager.enqueue(request);
+            long downloadId = enqueueApkDownload(manager, url, rawName);
 
             new Thread(() -> {
                 boolean success = false;
                 Uri contentUri = null;
+                int failReason = 0;
                 for (int i = 0; i < 720; i++) {
                     DownloadManager.Query query = new DownloadManager.Query().setFilterById(downloadId);
                     Cursor cursor = null;
@@ -1486,6 +1655,8 @@ public class BoomSharePlugin extends Plugin {
                                 break;
                             }
                             if (status == DownloadManager.STATUS_FAILED) {
+                                int reasonIdx = cursor.getColumnIndex(DownloadManager.COLUMN_REASON);
+                                if (reasonIdx >= 0) failReason = cursor.getInt(reasonIdx);
                                 break;
                             }
                         }
@@ -1502,7 +1673,17 @@ public class BoomSharePlugin extends Plugin {
                     }
                 }
                 if (!success || contentUri == null) {
-                    call.reject("Не удалось загрузить обновление.", "DOWNLOAD_FAILED");
+                    String msg;
+                    if (failReason == DownloadManager.ERROR_INSUFFICIENT_SPACE) {
+                        msg = "Недостаточно места для загрузки обновления.";
+                    } else if (failReason == DownloadManager.ERROR_HTTP_DATA_ERROR || failReason == DownloadManager.ERROR_CANNOT_RESUME) {
+                        msg = "Сбой сети при загрузке обновления. Попробуйте снова.";
+                    } else if (failReason == DownloadManager.ERROR_FILE_ERROR) {
+                        msg = "Не удалось сохранить файл обновления.";
+                    } else {
+                        msg = "Не удалось загрузить обновление.";
+                    }
+                    call.reject(msg, "DOWNLOAD_FAILED");
                     return;
                 }
                 try {
@@ -1555,60 +1736,53 @@ public class BoomSharePlugin extends Plugin {
 
     // ------------------------------------------------------------ Bluetooth
 
+    private void runWithBluetooth(PluginCall call, String action) {
+        if (BluetoothAdapter.getDefaultAdapter() == null) {
+            if ("btState".equals(action) || "btScan".equals(action)) call.resolve(bluetoothUnsupported());
+            else call.reject("Bluetooth не поддерживается на этом устройстве.", "BLUETOOTH_UNSUPPORTED");
+            return;
+        }
+        if (!needsBluetoothPermissions()) {
+            performBluetoothAction(action, call);
+            return;
+        }
+        boolean startRequest = false;
+        synchronized (pendingBt) {
+            pendingBt.add(new PendingRequest(action, call));
+            if (!btPermissionInFlight) {
+                btPermissionInFlight = true;
+                startRequest = true;
+            }
+        }
+        if (startRequest) requestPermissionForAlias(bluetoothPermissionAlias(), call, "bluetoothPermissionCallback");
+    }
+
+    private void performBluetoothAction(String action, PluginCall call) {
+        if ("btState".equals(action)) doGetBluetoothState(call);
+        else if ("btScan".equals(action)) doStartBluetoothScan(call);
+        else if ("btBond".equals(action)) doBondDevice(call);
+        else if ("btEnable".equals(action)) doRequestEnableBluetooth(call);
+        else call.resolve();
+    }
+
     @PluginMethod
     public void getBluetoothState(PluginCall call) {
-        if (BluetoothAdapter.getDefaultAdapter() == null) {
-            call.resolve(bluetoothUnsupported());
-            return;
-        }
-        if (needsBluetoothPermissions()) {
-            pendingBtAction = "btState";
-            requestPermissionForAlias("bluetooth", call, "bluetoothPermissionCallback");
-            return;
-        }
-        doGetBluetoothState(call);
+        runWithBluetooth(call, "btState");
     }
 
     @PluginMethod
     public void startBluetoothScan(PluginCall call) {
-        if (BluetoothAdapter.getDefaultAdapter() == null) {
-            call.resolve(bluetoothUnsupported());
-            return;
-        }
-        if (needsBluetoothPermissions()) {
-            pendingBtAction = "btScan";
-            requestPermissionForAlias("bluetooth", call, "bluetoothPermissionCallback");
-            return;
-        }
-        doStartBluetoothScan(call);
+        runWithBluetooth(call, "btScan");
     }
 
     @PluginMethod
     public void bondDevice(PluginCall call) {
-        if (BluetoothAdapter.getDefaultAdapter() == null) {
-            call.reject("Bluetooth не поддерживается на этом устройстве.", "BLUETOOTH_UNSUPPORTED");
-            return;
-        }
-        if (needsBluetoothPermissions()) {
-            pendingBtAction = "btBond";
-            requestPermissionForAlias("bluetooth", call, "bluetoothPermissionCallback");
-            return;
-        }
-        doBondDevice(call);
+        runWithBluetooth(call, "btBond");
     }
 
     @PluginMethod
     public void requestEnableBluetooth(PluginCall call) {
-        if (BluetoothAdapter.getDefaultAdapter() == null) {
-            call.reject("Bluetooth не поддерживается на этом устройстве.", "BLUETOOTH_UNSUPPORTED");
-            return;
-        }
-        if (needsBluetoothPermissions()) {
-            pendingBtAction = "btEnable";
-            requestPermissionForAlias("bluetooth", call, "bluetoothPermissionCallback");
-            return;
-        }
-        doRequestEnableBluetooth(call);
+        runWithBluetooth(call, "btEnable");
     }
 
     @PluginMethod
@@ -1627,19 +1801,31 @@ public class BoomSharePlugin extends Plugin {
 
     @PermissionCallback
     private void bluetoothPermissionCallback(PluginCall call) {
-        if (needsBluetoothPermissions()) {
-            pendingBtAction = null;
-            call.reject("Нужно разрешение на доступ к устройствам рядом. Разрешите его в настройках приложения.", "PERMISSION_DENIED");
+        boolean denied = needsBluetoothPermissions();
+        List<PendingRequest> batch;
+        synchronized (pendingBt) {
+            batch = new ArrayList<>(pendingBt);
+            pendingBt.clear();
+            btPermissionInFlight = false;
+        }
+        if (denied) {
+            if (batch.isEmpty() && call != null) {
+                call.reject("Нужно разрешение на доступ к устройствам рядом. Разрешите его в настройках приложения.", "PERMISSION_DENIED");
+                return;
+            }
+            for (PendingRequest req : batch) {
+                req.call.reject("Нужно разрешение на доступ к устройствам рядом. Разрешите его в настройках приложения.", "PERMISSION_DENIED");
+            }
             return;
         }
         restartBtListenerIfRunning();
-        String action = pendingBtAction;
-        pendingBtAction = null;
-        if ("btState".equals(action)) doGetBluetoothState(call);
-        else if ("btScan".equals(action)) doStartBluetoothScan(call);
-        else if ("btBond".equals(action)) doBondDevice(call);
-        else if ("btEnable".equals(action)) doRequestEnableBluetooth(call);
-        else call.resolve();
+        if (batch.isEmpty()) {
+            if (call != null) call.resolve();
+            return;
+        }
+        for (PendingRequest req : batch) {
+            performBluetoothAction(req.action, req.call);
+        }
     }
 
     private JSObject bluetoothUnsupported() {

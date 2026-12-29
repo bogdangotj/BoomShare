@@ -1,7 +1,7 @@
 import type { BoomShareController } from '../hooks/useBoomShare';
 import type { ThemeMode } from '../types';
-import { isHexColor } from '../lib/format';
-import { SEED_PRESETS } from '../lib/storage';
+import { isHexColor, isLightColor } from '../lib/format';
+import { APP_VERSION, SEED_PRESETS } from '../lib/storage';
 import { GITHUB_URL } from '../lib/updates';
 import { Icon } from './Icon';
 import { Logo } from './Logo';
@@ -54,23 +54,20 @@ export function SettingsScreen({ boom }: { boom: BoomShareController }) {
     : 'Недоступно';
 
   const address = boom.receiveAddress;
+  const secondaryIps = network.ips.slice(1);
   const storagePath = network.downloadDir || 'Загрузки › BoomShare';
 
-  const copyAddress = async () => {
+  const copyAddress = () => {
     if (!address) return;
-    try {
-      await navigator.clipboard.writeText(address);
-      boom.showSnackbar('Адрес скопирован.');
-    } catch {
-      boom.showSnackbar('Не удалось скопировать адрес.', undefined, undefined, 'error');
-    }
+    void boom.copyText(address, 'Адрес скопирован.');
   };
 
   const chooseSeed = (value: string) => {
     updateSettings({ seedColor: value, useDynamicColor: false });
   };
 
-  const version = `Версия ${info?.appVersion || '1.2.2'}`;
+  const version = `Версия ${info?.appVersion || APP_VERSION}`;
+  const customSwatchLight = isLightColor(settings.seedColor);
 
   return (
     <div className="page settings-page">
@@ -97,6 +94,17 @@ export function SettingsScreen({ boom }: { boom: BoomShareController }) {
                 autoComplete="off"
                 spellCheck={false}
               />
+              {info?.defaultName && settings.deviceName !== info.defaultName && (
+                <button
+                  type="button"
+                  className="icon-btn field-reset-btn"
+                  onClick={() => updateSettings({ deviceName: info.defaultName })}
+                  aria-label="Сбросить имя устройства"
+                  title={`Вернуть «${info.defaultName}»`}
+                >
+                  <Icon name="restart_alt" size={18} />
+                </button>
+              )}
             </span>
           </label>
         </section>
@@ -156,7 +164,7 @@ export function SettingsScreen({ boom }: { boom: BoomShareController }) {
                 );
               })}
               <label
-                className={`swatch swatch-custom${!usingDynamic && !SEED_PRESETS.some((preset) => preset.value.toLowerCase() === settings.seedColor.toLowerCase()) ? ' selected' : ''}`}
+                className={`swatch swatch-custom${customSwatchLight ? ' is-light' : ''}${!usingDynamic && !SEED_PRESETS.some((preset) => preset.value.toLowerCase() === settings.seedColor.toLowerCase()) ? ' selected' : ''}`}
                 title="Свой цвет"
                 style={{ backgroundColor: settings.seedColor }}
               >
@@ -193,13 +201,48 @@ export function SettingsScreen({ boom }: { boom: BoomShareController }) {
             />
           </div>
 
+          <div className="setting-row">
+            <div className="setting-row-text">
+              <strong>Принимать при запуске</strong>
+              <span>Включать приём автоматически</span>
+            </div>
+            <Switch
+              checked={settings.autoReceive}
+              onChange={(next) => updateSettings({ autoReceive: next })}
+              label="Принимать при запуске"
+              disabled={!capabilities.wifi}
+            />
+          </div>
+
+          <div className="setting-row">
+            <div className="setting-row-text">
+              <strong>Автоприём файлов</strong>
+              <span className={settings.autoAccept ? 'setting-warn' : undefined}>
+                {settings.autoAccept
+                  ? 'Внимание: любой в вашей сети сможет сохранить файл без запроса'
+                  : 'Спрашивать перед сохранением'}
+              </span>
+            </div>
+            <Switch
+              checked={settings.autoAccept}
+              onChange={(next) => void boom.setAutoAccept(next)}
+              label="Автоприём файлов"
+              disabled={!capabilities.wifi}
+            />
+          </div>
+
           <div className="address-box">
             <div className="address-text">
               <span className="field-label">Адрес</span>
               <strong className="address-value">{address || 'Нет активной сети'}</strong>
+              {secondaryIps.length > 0 && (
+                <span className="address-extra">
+                  Также: {secondaryIps.map((ip) => `${ip}:${network.port}`).join(', ')}
+                </span>
+              )}
             </div>
             {address && (
-              <button type="button" className="btn btn-tonal btn-sm" onClick={() => void copyAddress()}>
+              <button type="button" className="btn btn-tonal btn-sm" onClick={copyAddress}>
                 <Icon name="content_copy" />
                 Копировать
               </button>
@@ -228,6 +271,17 @@ export function SettingsScreen({ boom }: { boom: BoomShareController }) {
           <div className="storage-path">
             <Icon name="download" />
             <span>{storagePath}</span>
+            {network.downloadDir && (
+              <button
+                type="button"
+                className="icon-btn storage-copy-btn"
+                onClick={() => void boom.copyText(network.downloadDir!, 'Путь скопирован.')}
+                aria-label="Скопировать путь к папке"
+                title="Копировать путь"
+              >
+                <Icon name="content_copy" size={18} />
+              </button>
+            )}
           </div>
           {(capabilities.openFolder || capabilities.chooseFolder) && (
             <div className="settings-actions">

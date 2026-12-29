@@ -1,4 +1,4 @@
-import { useMemo, useState } from 'react';
+import { memo, useEffect, useMemo, useRef, useState } from 'react';
 import type { BoomShareController } from '../hooks/useBoomShare';
 import type { HistoryEntry } from '../types';
 import {
@@ -6,6 +6,7 @@ import {
   fileIcon,
   formatBytes,
   formatClock,
+  plural,
   transportLabel,
 } from '../lib/format';
 import { Icon } from './Icon';
@@ -18,7 +19,19 @@ function historyStatus(entry: HistoryEntry): string {
   return entry.direction === 'receive' ? 'Получено' : 'Отправлено';
 }
 
-function HistoryRow({ entry, boom }: { entry: HistoryEntry; boom: BoomShareController }) {
+const HistoryRow = memo(function HistoryRow({
+  entry,
+  canOpenFolder,
+  onOpen,
+  onReveal,
+  onRemove,
+}: {
+  entry: HistoryEntry;
+  canOpenFolder: boolean;
+  onOpen: (entry: HistoryEntry) => void;
+  onReveal: (entry: HistoryEntry) => void;
+  onRemove: (id: string) => void;
+}) {
   const isReceive = entry.direction === 'receive';
   const canOpen = entry.status === 'done' && Boolean(entry.uri || entry.path);
   return (
@@ -35,7 +48,7 @@ function HistoryRow({ entry, boom }: { entry: HistoryEntry; boom: BoomShareContr
           {historyStatus(entry)} · {entry.peerName} · {transportLabel(entry.transport)} · {formatBytes(entry.fileSize)} · {formatClock(entry.timestamp)}
         </span>
         {entry.status === 'error' && entry.error && (
-          <span className="history-error">{entry.error}</span>
+          <span className="history-error" title={entry.error}>{entry.error}</span>
         )}
       </div>
       <div className="history-actions">
@@ -43,37 +56,69 @@ function HistoryRow({ entry, boom }: { entry: HistoryEntry; boom: BoomShareContr
           <button
             type="button"
             className="icon-btn"
-            onClick={() => void boom.openEntry(entry)}
+            onClick={() => onOpen(entry)}
             aria-label={`Открыть ${entry.fileName}`}
             title="Открыть"
           >
             <Icon name={isReceive ? 'open_in_new' : 'launch'} />
           </button>
         )}
-        {boom.capabilities.openFolder && entry.status === 'done' && entry.path && (
+        {canOpenFolder && entry.status === 'done' && entry.path && (
           <button
             type="button"
             className="icon-btn"
-            onClick={() => void boom.revealEntry(entry)}
+            onClick={() => onReveal(entry)}
             aria-label={`Показать ${entry.fileName} в папке`}
             title="Показать в папке"
           >
             <Icon name="folder_open" />
           </button>
         )}
+        <button
+          type="button"
+          className="icon-btn history-delete-btn"
+          onClick={() => onRemove(entry.id)}
+          aria-label={`Удалить запись ${entry.fileName}`}
+          title="Удалить из истории"
+        >
+          <Icon name="close" size={18} />
+        </button>
       </div>
     </div>
   );
-}
+});
 
 export function HistoryScreen({ boom }: { boom: BoomShareController }) {
   const [filter, setFilter] = useState<HistoryFilter>('all');
+  const [query, setQuery] = useState('');
   const [confirmOpen, setConfirmOpen] = useState(false);
+  const prevFocusRef = useRef<HTMLElement | null>(null);
+
+  useEffect(() => {
+    if (!confirmOpen) return;
+    prevFocusRef.current = document.activeElement instanceof HTMLElement ? document.activeElement : null;
+    const onKey = (event: KeyboardEvent) => {
+      if (event.key === 'Escape') setConfirmOpen(false);
+    };
+    window.addEventListener('keydown', onKey);
+    return () => {
+      window.removeEventListener('keydown', onKey);
+      prevFocusRef.current?.focus();
+    };
+  }, [confirmOpen]);
+
+  const trimmedQuery = query.trim().toLowerCase();
 
   const filtered = useMemo(() => {
-    if (filter === 'all') return boom.history;
-    return boom.history.filter((entry) => entry.direction === filter);
-  }, [boom.history, filter]);
+    return boom.history.filter((entry) => {
+      if (filter !== 'all' && entry.direction !== filter) return false;
+      if (!trimmedQuery) return true;
+      return (
+        entry.fileName.toLowerCase().includes(trimmedQuery) ||
+        entry.peerName.toLowerCase().includes(trimmedQuery)
+      );
+    });
+  }, [boom.history, filter, trimmedQuery]);
 
   const groups = useMemo(() => {
     const result: { label: string; items: HistoryEntry[] }[] = [];
@@ -95,6 +140,11 @@ export function HistoryScreen({ boom }: { boom: BoomShareController }) {
     [boom.history],
   );
 
+  const totalSize = useMemo(
+    () => boom.history.reduce((sum, entry) => sum + (entry.status === 'done' ? entry.fileSize : 0), 0),
+    [boom.history],
+  );
+
   const tabs: { id: HistoryFilter; label: string; count: number }[] = [
     { id: 'all', label: 'Все', count: counts.all },
     { id: 'send', label: 'Отправленные', count: counts.send },
@@ -104,7 +154,15 @@ export function HistoryScreen({ boom }: { boom: BoomShareController }) {
   return (
     <div className="page history-page">
       <div className="page-head">
-        <h1 className="page-title">История</h1>
+        <div>
+          <h1 className="page-title">История</h1>
+          {boom.history.length > 0 && (
+            <p className="history-stats">
+              {boom.history.length} {plural(boom.history.length, 'запись', 'записи', 'записей')}
+              {totalSize > 0 ? ` · ${formatBytes(totalSize)}` : ''}
+            </p>
+          )}
+        </div>
         {boom.history.length > 0 && (
           <button type="button" className="btn btn-text btn-sm" onClick={() => setConfirmOpen(true)}>
             <Icon name="delete_sweep" />
@@ -114,19 +172,44 @@ export function HistoryScreen({ boom }: { boom: BoomShareController }) {
       </div>
 
       {boom.history.length > 0 && (
-        <div className="filter-chips" role="group" aria-label="Фильтр истории">
-          {tabs.map((tab) => (
-            <button
-              key={tab.id}
-              type="button"
-              className={`filter-chip${filter === tab.id ? ' active' : ''}`}
-              onClick={() => setFilter(tab.id)}
-              aria-pressed={filter === tab.id}
-            >
-              {tab.label}
-              {tab.count > 0 && <span className="filter-count">{tab.count}</span>}
-            </button>
-          ))}
+        <div className="history-toolbar">
+          <div className="filter-chips" role="group" aria-label="Фильтр истории">
+            {tabs.map((tab) => (
+              <button
+                key={tab.id}
+                type="button"
+                className={`filter-chip${filter === tab.id ? ' active' : ''}`}
+                onClick={() => setFilter(tab.id)}
+                aria-pressed={filter === tab.id}
+              >
+                {tab.label}
+                {tab.count > 0 && <span className="filter-count">{tab.count}</span>}
+              </button>
+            ))}
+          </div>
+          {boom.history.length > 5 && (
+            <label className="field-input-wrap history-search" aria-label="Поиск по истории">
+              <Icon name="search" size={20} />
+              <input
+                className="field-input"
+                value={query}
+                onChange={(event) => setQuery(event.target.value)}
+                placeholder="Поиск по файлу или устройству"
+                autoComplete="off"
+                spellCheck={false}
+              />
+              {query && (
+                <button
+                  type="button"
+                  className="icon-btn history-search-clear"
+                  onClick={() => setQuery('')}
+                  aria-label="Очистить поиск"
+                >
+                  <Icon name="close" size={18} />
+                </button>
+              )}
+            </label>
+          )}
         </div>
       )}
 
@@ -145,9 +228,9 @@ export function HistoryScreen({ boom }: { boom: BoomShareController }) {
       ) : filtered.length === 0 ? (
         <div className="card empty-page small">
           <span className="empty-page-art">
-            <Icon name={filter === 'send' ? 'upload' : 'download'} size={36} />
+            <Icon name={trimmedQuery ? 'search_off' : filter === 'send' ? 'upload' : 'download'} size={36} />
           </span>
-          <h2>{filter === 'send' ? 'Отправок пока нет' : 'Получений пока нет'}</h2>
+          <h2>{trimmedQuery ? 'Ничего не найдено' : filter === 'send' ? 'Отправок пока нет' : 'Получений пока нет'}</h2>
         </div>
       ) : (
         <div className="history-groups">
@@ -156,7 +239,14 @@ export function HistoryScreen({ boom }: { boom: BoomShareController }) {
               <h2 className="group-label">{group.label}</h2>
               <div className="card history-list">
                 {group.items.map((entry) => (
-                  <HistoryRow key={entry.id} entry={entry} boom={boom} />
+                  <HistoryRow
+                    key={entry.id}
+                    entry={entry}
+                    canOpenFolder={boom.capabilities.openFolder}
+                    onOpen={boom.openEntry}
+                    onReveal={boom.revealEntry}
+                    onRemove={boom.removeHistoryEntry}
+                  />
                 ))}
               </div>
             </section>
@@ -189,6 +279,7 @@ export function HistoryScreen({ boom }: { boom: BoomShareController }) {
                 className="btn btn-danger"
                 onClick={() => {
                   boom.clearHistory();
+                  setQuery('');
                   setConfirmOpen(false);
                 }}
               >

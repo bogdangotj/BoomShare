@@ -1,10 +1,11 @@
 import type { BoomShareController } from '../hooks/useBoomShare';
+import { APP_VERSION } from '../lib/storage';
 import { GITHUB_URL } from '../lib/updates';
 import { Icon } from './Icon';
 
 export function HelpScreen({ boom }: { boom: BoomShareController }) {
   const platform = boom.info?.platform ?? boom.bridgeKind;
-  const version = boom.info?.appVersion ?? '1.2.2';
+  const version = boom.info?.appVersion ?? APP_VERSION;
   const { updateInfo, updateBusy, updateError } = boom;
   const isWindows = platform === 'windows' || platform === 'web';
 
@@ -18,10 +19,10 @@ export function HelpScreen({ boom }: { boom: BoomShareController }) {
         <section className="card help-card">
           <h2 className="section-title">Как отправить</h2>
           <ol className="help-steps">
-            <li>Нажмите «Отправить файлы» и выберите файлы.</li>
+            <li>{platform === 'windows' ? 'Перетащите файлы в окно или нажмите «Отправить файлы».' : 'Нажмите «Отправить файлы» и выберите файлы.'}</li>
             <li>Включите приём на втором устройстве.</li>
             <li>Выберите устройство в списке «Рядом».</li>
-            <li>Нажмите «Принять» на втором устройстве.</li>
+            <li>{platform === 'android' ? 'Подтвердите приём на втором устройстве (в приложении или из уведомления).' : 'Нажмите «Принять» на втором устройстве.'}</li>
           </ol>
         </section>
 
@@ -67,6 +68,15 @@ export function HelpScreen({ boom }: { boom: BoomShareController }) {
             <div className="help-address">
               <Icon name="lan" size={18} />
               <span>{boom.receiveAddress}</span>
+              <button
+                type="button"
+                className="icon-btn help-copy-btn"
+                onClick={() => void boom.copyText(boom.receiveAddress!, 'Адрес скопирован.')}
+                aria-label="Скопировать адрес"
+                title="Копировать"
+              >
+                <Icon name="content_copy" size={18} />
+              </button>
             </div>
           )}
         </section>
@@ -86,6 +96,15 @@ export function HelpScreen({ boom }: { boom: BoomShareController }) {
               </button>
             </div>
           )}
+        </section>
+
+        <section className="card help-card">
+          <h2 className="section-title">Если устройства не видны</h2>
+          <ul className="help-steps">
+            <li>Проверьте, что оба устройства подключены к одному Wi‑Fi (не гостевой сети с изоляцией клиентов).</li>
+            <li>На Windows разрешите BoomShare в брандмауэре для портов UDP 47820 и TCP 47821–47830.</li>
+            <li>Если автопоиск блокирует роутер, используйте кнопку «По IP» или включите точку доступа.</li>
+          </ul>
         </section>
 
         <section className="card help-card help-update-card">

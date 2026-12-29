@@ -1,6 +1,6 @@
 'use strict';
 
-const { contextBridge, ipcRenderer } = require('electron');
+const { contextBridge, ipcRenderer, webUtils } = require('electron');
 
 function invoke(channel, payload) {
   return ipcRenderer.invoke(channel, payload);
@@ -17,10 +17,20 @@ function subscribe(channel, listener) {
 contextBridge.exposeInMainWorld('boomDesktop', {
   init: () => invoke('boom:init'),
   chooseFiles: () => invoke('boom:choose-files'),
+  resolvePaths: (options) => invoke('boom:resolve-paths', options),
+  getPathForFile: (file) => {
+    try {
+      return webUtils && typeof webUtils.getPathForFile === 'function' ? webUtils.getPathForFile(file) : '';
+    } catch {
+      return '';
+    }
+  },
   startReceive: (options) => invoke('boom:start-receive', options),
   stopReceive: () => invoke('boom:stop-receive'),
   getNetworkInfo: (options) => invoke('boom:get-network-info', options),
   setDeviceName: (options) => invoke('boom:set-device-name', options),
+  setAutoAccept: (options) => invoke('boom:set-auto-accept', options),
+  respondOffer: (options) => invoke('boom:respond-offer', options),
   discover: (options) => invoke('boom:discover', options),
   probe: (options) => invoke('boom:probe', options),
   sendFiles: (options) => invoke('boom:send-files', options),
