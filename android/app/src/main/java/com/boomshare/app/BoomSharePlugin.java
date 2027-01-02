@@ -109,6 +109,9 @@ public class BoomSharePlugin extends Plugin {
     private static final UUID BT_UUID = UUID.fromString("8f4d8c4e-6a1b-4c2d-9e3f-5a7b8c9d0e1f");
 
     private static volatile BoomSharePlugin instance;
+    private static final int MAX_SHARED_URIS = 50;
+    private static final Object sharedLock = new Object();
+    private static final List<String> pendingSharedUris = new ArrayList<>();
     private final Handler mainHandler = new Handler(Looper.getMainLooper());
     private final Map<String, Closeable> activeOutgoing = new ConcurrentHashMap<>();
     private final Map<String, Boolean> cancelledOutgoing = new ConcurrentHashMap<>();
@@ -217,6 +220,91 @@ public class BoomSharePlugin extends Plugin {
     }
 
     // ------------------------------------------------------ Shared helpers
+
+    private static Uri getSharedUriExtra(Intent intent) {
+        if (Build.VERSION.SDK_INT >= 33) {
+            try {
+                return intent.getParcelableExtra(Intent.EXTRA_STREAM, Uri.class);
+            } catch (Exception ignored) {
+                // Fall back to the deprecated lookup below.
+            }
+        }
+        return intent.getParcelableExtra(Intent.EXTRA_STREAM);
+    }
+
+    private static ArrayList<Uri> getSharedUriListExtra(Intent intent) {
+        if (Build.VERSION.SDK_INT >= 33) {
+            try {
+                return intent.getParcelableArrayListExtra(Intent.EXTRA_STREAM, Uri.class);
+            } catch (Exception ignored) {
+                // Fall back to the deprecated lookup below.
+            }
+        }
+        return intent.getParcelableArrayListExtra(Intent.EXTRA_STREAM);
+    }
+
+    /** Collects content URIs from an ACTION_SEND / ACTION_SEND_MULTIPLE share intent. */
+    public static void captureShareIntent(Intent intent) {
+        if (intent == null) return;
+        String action = intent.getAction();
+        if (!Intent.ACTION_SEND.equals(action) && !Intent.ACTION_SEND_MULTIPLE.equals(action)) return;
+        List<Uri> incoming = new ArrayList<>();
+        try {
+            if (Intent.ACTION_SEND.equals(action)) {
+                Uri stream = getSharedUriExtra(intent);
+                if (stream != null) incoming.add(stream);
+            } else {
+                ArrayList<Uri> streams = getSharedUriListExtra(intent);
+                if (streams != null) {
+                    for (Uri uri : streams) {
+                        if (uri != null) incoming.add(uri);
+                    }
+                }
+            }
+            if (incoming.isEmpty()) {
+                ClipData clip = intent.getClipData();
+                if (clip != null) {
+                    for (int i = 0; i < clip.getItemCount(); i++) {
+                        Uri uri = clip.getItemAt(i).getUri();
+                        if (uri != null) incoming.add(uri);
+                    }
+                }
+            }
+        } catch (Exception ignored) {
+            // Ignore malformed share intents.
+        }
+        if (incoming.isEmpty()) return;
+        synchronized (sharedLock) {
+            for (Uri uri : incoming) {
+                String raw = uri != null ? uri.toString() : "";
+                if (raw.isEmpty() || pendingSharedUris.contains(raw)) continue;
+                while (pendingSharedUris.size() >= MAX_SHARED_URIS) pendingSharedUris.remove(0);
+                pendingSharedUris.add(raw);
+            }
+        }
+        final BoomSharePlugin plugin = instance;
+        if (plugin != null) plugin.mainHandler.post(() -> plugin.notifyListeners("sharedFiles", new JSObject()));
+    }
+
+    @PluginMethod
+    public void getSharedFiles(PluginCall call) {
+        List<String> uris;
+        synchronized (sharedLock) {
+            uris = new ArrayList<>(pendingSharedUris);
+            pendingSharedUris.clear();
+        }
+        JSONArray files = new JSONArray();
+        for (String raw : uris) {
+            try {
+                files.put(fileRefJson(Uri.parse(raw)));
+            } catch (Exception ignored) {
+                // Skip files that can no longer be read.
+            }
+        }
+        JSObject response = new JSObject();
+        response.put("files", files);
+        call.resolve(response);
+    }
 
     public static String getAppVersion(Context context) {
         if (context == null) return "1.3.0";

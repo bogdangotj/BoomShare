@@ -19,6 +19,7 @@ import { buildUpdateInfo, checkGithubUpdate, releaseAssetUrl } from './updates';
 interface AndroidPlugin {
   init(): Promise<InitResult>;
   chooseFiles(): Promise<{ files: FileRef[] }>;
+  getSharedFiles(): Promise<{ files: FileRef[] }>;
   startReceive(options: { name: string }): Promise<ReceiveStartResult>;
   stopReceive(): Promise<void>;
   getNetworkInfo(options?: { name?: string }): Promise<NetworkInfo>;
@@ -95,6 +96,7 @@ type Unsubscribe = () => void;
 export interface BoomBridge {
   init(): Promise<InitResult>;
   chooseFiles(): Promise<FileRef[]>;
+  getSharedFiles(): Promise<FileRef[]>;
   resolvePaths(paths: string[]): Promise<FileRef[]>;
   getPathForFile(file: File): string;
   startReceive(name: string): Promise<ReceiveStartResult>;
@@ -126,6 +128,7 @@ export interface BoomBridge {
   onReceiveState(listener: (event: ReceiveStateEvent) => void): Unsubscribe;
   onBluetoothPeers(listener: (event: BluetoothPeersEvent) => void): Unsubscribe;
   onBluetoothState(listener: (event: BluetoothState) => void): Unsubscribe;
+  onSharedFiles(listener: () => void): Unsubscribe;
 }
 
 const EMPTY_NETWORK: NetworkInfo = { ips: [], port: 47821 };
@@ -177,6 +180,9 @@ function createWebBridge(): BoomBridge {
     },
     async chooseFiles() {
       unsupported();
+    },
+    async getSharedFiles() {
+      return [];
     },
     async resolvePaths() {
       return [];
@@ -257,6 +263,9 @@ function createWebBridge(): BoomBridge {
     onBluetoothState() {
       return () => {};
     },
+    onSharedFiles() {
+      return () => {};
+    },
   };
 }
 
@@ -284,6 +293,10 @@ function createAndroidBridge(plugin: AndroidPlugin): BoomBridge {
     init: () => plugin.init(),
     async chooseFiles() {
       const result = await plugin.chooseFiles();
+      return result.files ?? [];
+    },
+    async getSharedFiles() {
+      const result = await plugin.getSharedFiles();
       return result.files ?? [];
     },
     async resolvePaths() {
@@ -359,6 +372,7 @@ function createAndroidBridge(plugin: AndroidPlugin): BoomBridge {
     onReceiveState: (listener) => listen('receiveState', listener),
     onBluetoothPeers: (listener) => listen('bluetoothPeers', listener),
     onBluetoothState: (listener) => listen('bluetoothState', listener),
+    onSharedFiles: (listener) => listen('sharedFiles', listener),
   };
 }
 
@@ -368,6 +382,9 @@ function createDesktopBridge(api: DesktopBridgeApi): BoomBridge {
     async chooseFiles() {
       const result = await api.chooseFiles();
       return result.files ?? [];
+    },
+    async getSharedFiles() {
+      return [];
     },
     async resolvePaths(paths) {
       const result = await api.resolvePaths({ paths });
@@ -420,6 +437,7 @@ function createDesktopBridge(api: DesktopBridgeApi): BoomBridge {
     onReceiveState: (listener) => api.onReceiveState(listener),
     onBluetoothPeers: (listener) => api.onBluetoothPeers(listener),
     onBluetoothState: (listener) => api.onBluetoothState(listener),
+    onSharedFiles: () => () => {},
   };
 }
 

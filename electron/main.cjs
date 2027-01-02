@@ -147,6 +147,7 @@ function createWindow() {
     minHeight: 640,
     show: false,
     title: 'BoomShare',
+    icon: path.join(__dirname, '..', 'build', process.platform === 'win32' ? 'icon.ico' : 'icon.png'),
     backgroundColor: nativeTheme.shouldUseDarkColors ? '#141218' : '#fbf8fd',
     autoHideMenuBar: true,
     webPreferences: {

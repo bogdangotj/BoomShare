@@ -745,6 +745,36 @@ export function useBoomShare() {
     addSelectedFiles(await pickFiles());
   }, [addSelectedFiles, pickFiles]);
 
+  const handleSharedFiles = useCallback(
+    async (notify: boolean) => {
+      try {
+        const files = await bridge.getSharedFiles();
+        if (!files.length) return;
+        addSelectedFiles(files);
+        if (screenRef.current !== 'home') setScreen('home');
+        if (notify) showSnackbar('Файлы из другого приложения добавлены. Выберите устройство для отправки.');
+      } catch (error) {
+        if (notify) showSnackbar(humanError(error, 'Не удалось открыть переданные файлы.'), undefined, undefined, 'error');
+      }
+    },
+    [addSelectedFiles, bridge, showSnackbar],
+  );
+
+  // Files shared from other Android apps while BoomShare is running.
+  useEffect(() => {
+    if (bridgeKind !== 'android') return;
+    const offShared = bridge.onSharedFiles(() => {
+      void handleSharedFiles(true);
+    });
+    return () => offShared();
+  }, [bridge, bridgeKind, handleSharedFiles]);
+
+  // Files shared from other Android apps that launched BoomShare.
+  useEffect(() => {
+    if (!ready || bridgeKind !== 'android') return;
+    void handleSharedFiles(true);
+  }, [bridgeKind, handleSharedFiles, ready]);
+
   const setAutoAccept = useCallback(
     async (enabled: boolean) => {
       try {
