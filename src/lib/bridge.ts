@@ -162,7 +162,7 @@ export const DESKTOP_CAPABILITIES: Capabilities = {
 };
 
 function unsupported(): never {
-  const error = new Error('Обмен файлами работает в приложении BoomShare для Android или Windows.');
+  const error = new Error('Обмен файлами работает в приложении KostylShare для Android или Windows.');
   (error as Error & { code?: string }).code = 'UNSUPPORTED';
   throw error;
 }
@@ -353,7 +353,7 @@ function createAndroidBridge(plugin: AndroidPlugin): BoomBridge {
           currentVersion,
           latest.version,
           latest.url,
-          releaseAssetUrl(latest.tag, `BoomShare-${latest.version}-release.apk`),
+          releaseAssetUrl(latest.tag, `KostylShare-${latest.version}-release.apk`),
         );
       } catch {
         // Fall back to the REST API if the redirect check is unavailable.
@@ -362,7 +362,7 @@ function createAndroidBridge(plugin: AndroidPlugin): BoomBridge {
     },
     async installUpdate(info) {
       if (info.downloadUrl) {
-        await plugin.installUpdate({ url: info.downloadUrl, fileName: `BoomShare-${info.latestVersion}.apk` });
+        await plugin.installUpdate({ url: info.downloadUrl, fileName: `KostylShare-${info.latestVersion}.apk` });
       } else {
         await plugin.openUrl({ url: info.url });
       }

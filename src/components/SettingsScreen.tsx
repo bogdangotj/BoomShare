@@ -1,10 +1,8 @@
 import type { BoomShareController } from '../hooks/useBoomShare';
-import type { ThemeMode } from '../types';
-import { isHexColor, isLightColor } from '../lib/format';
-import { APP_VERSION, SEED_PRESETS } from '../lib/storage';
+import { APP_VERSION } from '../lib/storage';
 import { GITHUB_URL } from '../lib/updates';
 import { Icon } from './Icon';
-import { Logo } from './Logo';
+import { Logo, MissingTextureTile } from './Logo';
 
 function Switch({
   checked,
@@ -32,42 +30,20 @@ function Switch({
   );
 }
 
-const THEME_OPTIONS: { id: ThemeMode; label: string; icon: string }[] = [
-  { id: 'system', label: 'Система', icon: 'brightness_auto' },
-  { id: 'light', label: 'Светлая', icon: 'light_mode' },
-  { id: 'dark', label: 'Тёмная', icon: 'dark_mode' },
-];
-
 export function SettingsScreen({ boom }: { boom: BoomShareController }) {
   const { settings, info, capabilities, updateSettings, network, receiveRunning, receiveBusy } = boom;
 
-  const dynamicAvailable = capabilities.systemColor && isHexColor(info?.dynamicSeed);
-  const usingDynamic = settings.useDynamicColor && dynamicAvailable;
   const platform = info?.platform ?? boom.bridgeKind;
-  const dynamicTitle = platform === 'android' ? 'Цвета обоев' : platform === 'windows' ? 'Цвет Windows' : 'Системный цвет';
-  const dynamicDescription = dynamicAvailable
-    ? platform === 'android'
-      ? 'Material You'
-      : platform === 'windows'
-        ? 'Акцент системы'
-        : 'Системная палитра'
-    : 'Недоступно';
-
   const address = boom.receiveAddress;
   const secondaryIps = network.ips.slice(1);
-  const storagePath = network.downloadDir || 'Загрузки › BoomShare';
+  const storagePath = network.downloadDir || 'Загрузки › KostylShare';
 
   const copyAddress = () => {
     if (!address) return;
     void boom.copyText(address, 'Адрес скопирован.');
   };
 
-  const chooseSeed = (value: string) => {
-    updateSettings({ seedColor: value, useDynamicColor: false });
-  };
-
   const version = `Версия ${info?.appVersion || APP_VERSION}`;
-  const customSwatchLight = isLightColor(settings.seedColor);
 
   return (
     <div className="page settings-page">
@@ -107,79 +83,6 @@ export function SettingsScreen({ boom }: { boom: BoomShareController }) {
               )}
             </span>
           </label>
-        </section>
-
-        <section className="card settings-card">
-          <div className="settings-card-head">
-            <span className="settings-icon"><Icon name="palette" /></span>
-            <h2 className="section-title">Оформление</h2>
-          </div>
-
-          <div className="segmented" role="group" aria-label="Тема оформления">
-            {THEME_OPTIONS.map((option) => (
-              <button
-                key={option.id}
-                type="button"
-                className={`segmented-item${settings.themeMode === option.id ? ' active' : ''}`}
-                onClick={() => updateSettings({ themeMode: option.id })}
-                aria-pressed={settings.themeMode === option.id}
-              >
-                <Icon name={option.icon} filled={settings.themeMode === option.id} />
-                {option.label}
-              </button>
-            ))}
-          </div>
-
-          <div className="setting-row">
-            <div className="setting-row-text">
-              <strong>{dynamicTitle}</strong>
-              <span>{dynamicDescription}</span>
-            </div>
-            <Switch
-              checked={usingDynamic}
-              onChange={(next) => updateSettings({ useDynamicColor: next })}
-              label={dynamicTitle}
-              disabled={!dynamicAvailable}
-            />
-          </div>
-
-          <div className="swatch-block">
-            <div className="field-label">Свой цвет</div>
-            <div className="swatches">
-              {SEED_PRESETS.map((preset) => {
-                const selected = !usingDynamic && settings.seedColor.toLowerCase() === preset.value.toLowerCase();
-                return (
-                  <button
-                    key={preset.value}
-                    type="button"
-                    className={`swatch${selected ? ' selected' : ''}`}
-                    style={{ backgroundColor: preset.value }}
-                    onClick={() => chooseSeed(preset.value)}
-                    aria-label={`Цвет «${preset.name}»`}
-                    aria-pressed={selected}
-                    title={preset.name}
-                  >
-                    {selected && <Icon name="check" size={20} />}
-                  </button>
-                );
-              })}
-              <label
-                className={`swatch swatch-custom${customSwatchLight ? ' is-light' : ''}${!usingDynamic && !SEED_PRESETS.some((preset) => preset.value.toLowerCase() === settings.seedColor.toLowerCase()) ? ' selected' : ''}`}
-                title="Свой цвет"
-                style={{ backgroundColor: settings.seedColor }}
-              >
-                <Icon name="palette" size={20} />
-                <input
-                  type="color"
-                  value={settings.seedColor}
-                  onChange={(event) => {
-                    if (isHexColor(event.target.value)) chooseSeed(event.target.value);
-                  }}
-                  aria-label="Выбрать свой цвет"
-                />
-              </label>
-            </div>
-          </div>
         </section>
 
         <section className="card settings-card">
@@ -305,7 +208,7 @@ export function SettingsScreen({ boom }: { boom: BoomShareController }) {
           <div className="about-brand">
             <Logo size={52} />
             <div>
-              <h2 className="about-name">BoomShare</h2>
+              <h2 className="about-name">KostylShare</h2>
               <p className="about-version">{version}</p>
               <p className="about-copyright">© 2026 Kostyl Studios</p>
             </div>
@@ -317,7 +220,7 @@ export function SettingsScreen({ boom }: { boom: BoomShareController }) {
               disabled={boom.updateBusy}
               onClick={() => void boom.checkForUpdates(true)}
             >
-              {boom.updateBusy ? <span className="mini-spinner" aria-hidden="true" /> : <Icon name="system_update" />}
+              {boom.updateBusy ? <MissingTextureTile size={20} animated /> : <Icon name="system_update" />}
               {boom.updateBusy ? 'Проверяем…' : 'Проверить обновления'}
             </button>
             {boom.updateInfo?.available && (

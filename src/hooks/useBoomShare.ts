@@ -195,7 +195,7 @@ export function useBoomShare() {
   );
 
   const currentName = useCallback((): string => {
-    return settingsRef.current.deviceName.trim() || infoRef.current?.defaultName || 'BoomShare';
+    return settingsRef.current.deviceName.trim() || infoRef.current?.defaultName || 'KostylShare';
   }, []);
 
   const scheduleLastEventSave = useCallback(() => {
@@ -497,7 +497,7 @@ export function useBoomShare() {
         if (!disposed) setReady(true);
       } catch (error) {
         if (!disposed) {
-          setInitError(humanError(error, 'Не удалось запустить BoomShare.'));
+          setInitError(humanError(error, 'Не удалось запустить KostylShare.'));
           setReady(true);
         }
       }
@@ -531,7 +531,7 @@ export function useBoomShare() {
     return () => window.clearTimeout(timer);
   }, [bridge, bridgeKind, ready, settings.deviceName]);
 
-  // Apply Material You theme.
+  // Apply the fixed dark theme.
   useEffect(() => {
     applyTheme({
       mode: settings.themeMode,
@@ -652,7 +652,7 @@ export function useBoomShare() {
   const startReceive = useCallback(async () => {
     if (receiveBusy) return;
     if (bridgeKind === 'web') {
-      showSnackbar('Приём файлов доступен в приложении BoomShare для Android или Windows.');
+      showSnackbar('Приём файлов доступен в приложении KostylShare для Android или Windows.');
       return;
     }
     setReceiveBusy(true);
@@ -709,7 +709,7 @@ export function useBoomShare() {
 
   const pickFiles = useCallback(async (): Promise<FileRef[]> => {
     if (bridgeKind === 'web') {
-      showSnackbar('Обмен файлами доступен в приложении BoomShare для Android или Windows.');
+      showSnackbar('Обмен файлами доступен в приложении KostylShare для Android или Windows.');
       return [];
     }
     setPicking(true);
@@ -760,7 +760,7 @@ export function useBoomShare() {
     [addSelectedFiles, bridge, showSnackbar],
   );
 
-  // Files shared from other Android apps while BoomShare is running.
+  // Files shared from other Android apps while KostylShare is running.
   useEffect(() => {
     if (bridgeKind !== 'android') return;
     const offShared = bridge.onSharedFiles(() => {
@@ -769,7 +769,7 @@ export function useBoomShare() {
     return () => offShared();
   }, [bridge, bridgeKind, handleSharedFiles]);
 
-  // Files shared from other Android apps that launched BoomShare.
+  // Files shared from other Android apps that launched KostylShare.
   useEffect(() => {
     if (!ready || bridgeKind !== 'android') return;
     void handleSharedFiles(true);
@@ -819,7 +819,7 @@ export function useBoomShare() {
   const addDroppedFiles = useCallback(
     async (fileList: FileList | File[]) => {
       if (bridgeKind === 'web') {
-        showSnackbar('Перетаскивание файлов доступно в приложении BoomShare для Windows.');
+        showSnackbar('Перетаскивание файлов доступно в приложении KostylShare для Windows.');
         return;
       }
       const paths: string[] = [];
@@ -882,7 +882,7 @@ export function useBoomShare() {
   const sendFilesToPeer = useCallback(
     async (files: FileRef[], peer: Peer) => {
       if (bridgeKind === 'web') {
-        showSnackbar('Обмен файлами доступен в приложении BoomShare для Android или Windows.');
+        showSnackbar('Обмен файлами доступен в приложении KostylShare для Android или Windows.');
         return;
       }
       if (!files.length) return;
@@ -1046,7 +1046,7 @@ export function useBoomShare() {
   const probeManual = useCallback(
     async (host: string, port: number): Promise<Peer | null> => {
       if (bridgeKind === 'web') {
-        showSnackbar('Подключение по IP доступно в приложении BoomShare для Android или Windows.');
+        showSnackbar('Подключение по IP доступно в приложении KostylShare для Android или Windows.');
         return null;
       }
       try {

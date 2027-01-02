@@ -62,12 +62,12 @@ jobs:
           chmod +x gradlew
           ./gradlew assembleRelease --no-daemon --console=plain
           VERSION=$(node -p "require('../package.json').version")
-          cp app/build/outputs/apk/release/app-release.apk "../BoomShare-${VERSION}-release.apk"
+          cp app/build/outputs/apk/release/app-release.apk "../KostylShare-${VERSION}-release.apk"
 
       - uses: actions/upload-artifact@v4
         with:
           name: android-apk
-          path: BoomShare-*-release.apk
+          path: KostylShare-*-release.apk
           if-no-files-found: error
 
   windows:
@@ -93,7 +93,7 @@ jobs:
       - uses: actions/upload-artifact@v4
         with:
           name: windows-exe
-          path: release/BoomShare-*-portable.exe
+          path: release/KostylShare-*-portable.exe
           if-no-files-found: error
 
   release:
@@ -116,7 +116,7 @@ jobs:
         uses: softprops/action-gh-release@v2
         with:
           tag_name: ${{ startsWith(github.ref, 'refs/tags/') && github.ref_name || format('v{0}', steps.version.outputs.version) }}
-          name: BoomShare ${{ steps.version.outputs.version }}
+          name: KostylShare ${{ steps.version.outputs.version }}
           generate_release_notes: true
           files: artifacts/*
           fail_on_unmatched_files: true

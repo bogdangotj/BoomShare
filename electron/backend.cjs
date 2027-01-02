@@ -1,7 +1,7 @@
 'use strict';
 
 /**
- * BoomShare desktop backend.
+ * KostylShare desktop backend.
  * Implements the LAN protocol (HTTP upload + UDP broadcast discovery) shared with the Android app.
  * Only Node.js built-ins are used, so this file can also be required by test scripts outside Electron.
  */
@@ -294,7 +294,7 @@ function createBackend(options) {
   }
   saveConfig();
 
-  let downloadDir = config.downloadDir || path.join(downloadsRoot, 'BoomShare');
+  let downloadDir = config.downloadDir || path.join(downloadsRoot, 'KostylShare');
   let activeName = config.name;
   let httpServer = null;
   let httpPort = 0;
@@ -1197,7 +1197,7 @@ function createBackend(options) {
           mime: item.mime || 'application/octet-stream',
           peerName: peer.name || 'Устройство',
           host: peer.host,
-          error: 'Bluetooth-передача доступна только в приложении BoomShare для Android.',
+          error: 'Bluetooth-передача доступна только в приложении KostylShare для Android.',
           timestamp: Date.now(),
         });
       }

@@ -207,7 +207,7 @@ public class BoomSharePlugin extends Plugin {
                 JSONArray ips = network.optJSONArray("ips");
                 net.put("ips", ips != null ? ips : new JSONArray());
                 net.put("port", network.optInt("port", TransferServer.HTTP_PORT_START));
-                net.put("downloadDir", network.optString("downloadDir", "Загрузки › BoomShare"));
+                net.put("downloadDir", network.optString("downloadDir", "Загрузки › KostylShare"));
                 data.put("network", net);
             }
             if (error != null) data.put("error", error);
@@ -388,7 +388,7 @@ public class BoomSharePlugin extends Plugin {
         JSONArray ips = network != null ? network.optJSONArray("ips") : null;
         result.put("ips", ips != null && ips.length() > 0 ? ips : new JSONArray(getLocalIps()));
         result.put("port", network != null ? network.optInt("port", TransferServer.HTTP_PORT_START) : TransferServer.HTTP_PORT_START);
-        result.put("downloadDir", network != null ? network.optString("downloadDir", "Загрузки › BoomShare") : "Загрузки › BoomShare");
+        result.put("downloadDir", network != null ? network.optString("downloadDir", "Загрузки › KostylShare") : "Загрузки › KostylShare");
         return result;
     }
 
@@ -1661,7 +1661,7 @@ public class BoomSharePlugin extends Plugin {
     }
 
     private long enqueueApkDownload(DownloadManager manager, String url, String rawName) {
-        String fileName = rawName != null && !rawName.isEmpty() ? rawName.replaceAll("[^A-Za-z0-9._-]", "_") : "BoomShare-update.apk";
+        String fileName = rawName != null && !rawName.isEmpty() ? rawName.replaceAll("[^A-Za-z0-9._-]", "_") : "KostylShare-update.apk";
         if (!fileName.toLowerCase(Locale.ROOT).endsWith(".apk")) fileName = fileName + ".apk";
         DownloadManager.Request request = new DownloadManager.Request(Uri.parse(url));
         request.setTitle(fileName);

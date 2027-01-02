@@ -1,5 +1,6 @@
 import { Component, type ErrorInfo, type ReactNode } from 'react';
 import { Icon } from './Icon';
+import { MissingTextureTile } from './Logo';
 
 interface Props {
   children: ReactNode;
@@ -33,9 +34,7 @@ export class ErrorBoundary extends Component<Props, State> {
     return (
       <div className="error-boundary" role="alert">
         <div className="card error-boundary-card">
-          <span className="empty-page-art error-boundary-icon">
-            <Icon name="error" size={40} filled />
-          </span>
+          <MissingTextureTile size={48} className="error-boundary-icon" />
           <h1>Что-то пошло не так</h1>
           <p>{this.state.message}</p>
           <button type="button" className="btn btn-filled" onClick={this.handleReload}>

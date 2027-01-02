@@ -1,4 +1,4 @@
-# BoomShare
+# KostylShare
 
 Быстрая передача файлов рядом между Android и Windows. Wi‑Fi, точка доступа или Bluetooth. Без аккаунтов, рекламы и облака.
 
@@ -21,8 +21,8 @@
 
 Готовые сборки лежат в разделе [Releases](../../releases):
 
-- `BoomShare-<версия>-release.apk` — Android 8.0+ (API 26+), target SDK 37 (Android 17).
-- `BoomShare-<версия>-portable.exe` — Windows 10/11 x64, портативная версия.
+- `KostylShare-<версия>-release.apk` — Android 8.0+ (API 26+), target SDK 37 (Android 17).
+- `KostylShare-<версия>-portable.exe` — Windows 10/11 x64, портативная версия.
 
 ## Разработка
 
@@ -53,8 +53,8 @@ cd android && ./gradlew assembleRelease   # release APK
 
 Workflow `.github/workflows/release.yml` запускается при пуше тега `v*` (например, `v1.1.0`) или вручную через Actions → Release → Run workflow. Он:
 
-1. собирает `BoomShare-<версия>-release.apk`;
-2. собирает `BoomShare-<версия>-portable.exe`;
+1. собирает `KostylShare-<версия>-release.apk`;
+2. собирает `KostylShare-<версия>-portable.exe`;
 3. создаёт GitHub Release и прикрепляет оба файла.
 
 ### Подпись APK
@@ -82,7 +82,7 @@ Workflow `.github/workflows/release.yml` запускается при пуше 
 - HTTP‑приём: `POST /api/upload`, проверка: `GET /api/ping`, порт `47821` (+10 попыток). Получатель спрашивает подтверждение и отвечает `403`, если файл отклонён.
 - UDP‑поиск: порт `47820`, запрос `BOOMSHARE_DISCOVER_V1`, ответ `BOOMSHARE_HERE_V1 {json}`.
 - Bluetooth: RFCOMM, UUID `8f4d8c4e-6a1b-4c2d-9e3f-5a7b8c9d0e1f`, приветствие `BOOMSHARE_BT_V1`, затем JSON‑заголовок и байты файла.
-- Принятые файлы на Android: `Загрузки/BoomShare`. На ПК: папка из настроек (по умолчанию `Загрузки/BoomShare`).
+- Принятые файлы на Android: `Загрузки/KostylShare`. На ПК: папка из настроек (по умолчанию `Загрузки/KostylShare`).
 
 ## Структура
 

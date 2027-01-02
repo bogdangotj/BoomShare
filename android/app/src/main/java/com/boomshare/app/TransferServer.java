@@ -57,7 +57,7 @@ import java.util.concurrent.atomic.AtomicBoolean;
 
 /**
  * Local receive server: HTTP uploads over Wi-Fi/hotspot, UDP discovery responder and
- * a Bluetooth RFCOMM listener. Files are saved into Downloads/BoomShare.
+ * a Bluetooth RFCOMM listener. Files are saved into Downloads/KostylShare.
  */
 public class TransferServer {
 
@@ -195,7 +195,7 @@ public class TransferServer {
         try {
             object.put("ips", new JSONArray(getLocalIps()));
             object.put("port", running.get() && httpPort > 0 ? httpPort : HTTP_PORT_START);
-            object.put("downloadDir", "Загрузки › BoomShare");
+            object.put("downloadDir", "Загрузки › KostylShare");
         } catch (JSONException ignored) {
             // Never happens with string and number values.
         }
@@ -582,7 +582,7 @@ public class TransferServer {
         target.displayName = fileName;
         if (Build.VERSION.SDK_INT >= 29) {
             ContentResolver resolver = context.getContentResolver();
-            String relative = Environment.DIRECTORY_DOWNLOADS + "/BoomShare/";
+            String relative = Environment.DIRECTORY_DOWNLOADS + "/KostylShare/";
             String unique = uniqueMediaName(resolver, relative, fileName);
             ContentValues values = new ContentValues();
             values.put(MediaStore.Downloads.DISPLAY_NAME, unique);
@@ -615,7 +615,7 @@ public class TransferServer {
             return target;
         }
 
-        File dir = new File(context.getExternalFilesDir(Environment.DIRECTORY_DOWNLOADS), "BoomShare");
+        File dir = new File(context.getExternalFilesDir(Environment.DIRECTORY_DOWNLOADS), "KostylShare");
         if (!dir.exists() && !dir.mkdirs()) throw new IOException("Не удалось создать папку для файлов.");
         File file = uniqueFile(dir, fileName);
         target.file = file;

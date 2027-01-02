@@ -10,6 +10,7 @@ import {
   transportLabel,
 } from '../lib/format';
 import { Icon } from './Icon';
+import { MissingTextureTile } from './Logo';
 
 type HistoryFilter = 'all' | 'send' | 'receive';
 
@@ -215,9 +216,7 @@ export function HistoryScreen({ boom }: { boom: BoomShareController }) {
 
       {boom.history.length === 0 ? (
         <div className="card empty-page">
-          <span className="empty-page-art">
-            <Icon name="history" size={44} />
-          </span>
+          <MissingTextureTile size={48} className="empty-page-art" />
           <h2>Пока пусто</h2>
           <p>Здесь появятся отправленные и полученные файлы.</p>
           <button type="button" className="btn btn-filled" onClick={() => void boom.selectFiles()}>
@@ -227,9 +226,7 @@ export function HistoryScreen({ boom }: { boom: BoomShareController }) {
         </div>
       ) : filtered.length === 0 ? (
         <div className="card empty-page small">
-          <span className="empty-page-art">
-            <Icon name={trimmedQuery ? 'search_off' : filter === 'send' ? 'upload' : 'download'} size={36} />
-          </span>
+          <MissingTextureTile size={48} className="empty-page-art" />
           <h2>{trimmedQuery ? 'Ничего не найдено' : filter === 'send' ? 'Отправок пока нет' : 'Получений пока нет'}</h2>
         </div>
       ) : (

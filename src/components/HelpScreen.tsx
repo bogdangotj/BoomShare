@@ -2,6 +2,7 @@ import type { BoomShareController } from '../hooks/useBoomShare';
 import { APP_VERSION } from '../lib/storage';
 import { GITHUB_URL } from '../lib/updates';
 import { Icon } from './Icon';
+import { MissingTextureTile } from './Logo';
 
 export function HelpScreen({ boom }: { boom: BoomShareController }) {
   const platform = boom.info?.platform ?? boom.bridgeKind;
@@ -85,7 +86,7 @@ export function HelpScreen({ boom }: { boom: BoomShareController }) {
           <h2 className="section-title">Файлы и разрешения</h2>
           <p className="help-text">
             {platform === 'android'
-              ? 'Принятые файлы сохраняются в «Загрузки › BoomShare». Открыть файл можно из истории или из карточки передачи.'
+              ? 'Принятые файлы сохраняются в «Загрузки › KostylShare». Открыть файл можно из истории или из карточки передачи.'
               : 'Принятые файлы сохраняются в папку из настроек.'}
           </p>
           {platform === 'android' && (
@@ -102,7 +103,7 @@ export function HelpScreen({ boom }: { boom: BoomShareController }) {
           <h2 className="section-title">Если устройства не видны</h2>
           <ul className="help-steps">
             <li>Проверьте, что оба устройства подключены к одному Wi‑Fi (не гостевой сети с изоляцией клиентов).</li>
-            <li>На Windows разрешите BoomShare в брандмауэре для портов UDP 47820 и TCP 47821–47830.</li>
+            <li>На Windows разрешите KostylShare в брандмауэре для портов UDP 47820 и TCP 47821–47830.</li>
             <li>Если автопоиск блокирует роутер, используйте кнопку «По IP» или включите точку доступа.</li>
           </ul>
         </section>
@@ -128,7 +129,7 @@ export function HelpScreen({ boom }: { boom: BoomShareController }) {
           ) : (
             <div className="settings-actions">
               <button type="button" className="btn btn-tonal btn-sm" disabled={updateBusy} onClick={() => void boom.checkForUpdates(true)}>
-                {updateBusy ? <span className="mini-spinner" aria-hidden="true" /> : <Icon name="refresh" />}
+                {updateBusy ? <MissingTextureTile size={20} animated /> : <Icon name="refresh" />}
                 {updateBusy ? 'Проверяем…' : 'Проверить обновления'}
               </button>
               <button type="button" className="btn btn-text btn-sm" onClick={() => void boom.openExternal(GITHUB_URL)}>

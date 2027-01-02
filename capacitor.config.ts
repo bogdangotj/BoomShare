@@ -2,10 +2,10 @@ import type { CapacitorConfig } from '@capacitor/cli';
 
 const config: CapacitorConfig = {
   appId: 'com.boomshare.app',
-  appName: 'BoomShare',
+  appName: 'KostylShare',
   webDir: 'dist',
   android: {
-    backgroundColor: '#f7f3f9',
+    backgroundColor: '#07060A',
   },
   plugins: {
     SystemBars: {

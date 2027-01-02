@@ -26,7 +26,7 @@ export function SideRail({ boom }: NavigationProps) {
       <div className="brand">
         <Logo size={44} />
         <div className="brand-text">
-          <span className="brand-name">BoomShare</span>
+          <span className="brand-name">KostylShare</span>
         </div>
       </div>
 
@@ -66,7 +66,7 @@ export function MobileTopBar({ boom }: NavigationProps) {
       <div className="brand">
         <Logo size={36} />
         <div className="brand-text">
-          <span className="brand-name">BoomShare</span>
+          <span className="brand-name">KostylShare</span>
           {boom.receiveRunning && (
             <span className="topbar-status">
               <span className="status-dot" aria-hidden="true" />

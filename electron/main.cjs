@@ -69,7 +69,7 @@ async function checkForUpdates(currentVersion) {
 
   const redirectResponse = await net.fetch(RELEASES_LATEST_URL, {
     redirect: 'manual',
-    headers: { 'User-Agent': 'BoomShare' },
+    headers: { 'User-Agent': 'KostylShare' },
     signal,
   });
   const location = redirectResponse.headers.get('location') || '';
@@ -80,7 +80,7 @@ async function checkForUpdates(currentVersion) {
   }
 
   if (!tag) {
-    const response = await net.fetch(RELEASES_LATEST_URL, { headers: { 'User-Agent': 'BoomShare' }, signal });
+    const response = await net.fetch(RELEASES_LATEST_URL, { headers: { 'User-Agent': 'KostylShare' }, signal });
     finalUrl = response.url || '';
     if (!response.ok) {
       throw new Error(response.status === 404 ? 'Релизы пока не опубликованы.' : `GitHub ответил ошибкой ${response.status}.`);
@@ -100,7 +100,7 @@ async function checkForUpdates(currentVersion) {
     currentVersion,
     latestVersion: latestVersion || currentVersion,
     url: finalUrl || `https://github.com/${GITHUB_OWNER}/${GITHUB_REPO}/releases/tag/${encodeURIComponent(tag)}`,
-    downloadUrl: `https://github.com/${GITHUB_OWNER}/${GITHUB_REPO}/releases/download/${encodeURIComponent(tag)}/BoomShare-${encodeURIComponent(latestVersion)}-portable.exe`,
+    downloadUrl: `https://github.com/${GITHUB_OWNER}/${GITHUB_REPO}/releases/download/${encodeURIComponent(tag)}/KostylShare-${encodeURIComponent(latestVersion)}-portable.exe`,
     notes: '',
     publishedAt: undefined,
   };
@@ -146,7 +146,7 @@ function createWindow() {
     minWidth: 430,
     minHeight: 640,
     show: false,
-    title: 'BoomShare',
+    title: 'KostylShare',
     icon: path.join(__dirname, '..', 'build', process.platform === 'win32' ? 'icon.ico' : 'icon.png'),
     backgroundColor: nativeTheme.shouldUseDarkColors ? '#141218' : '#fbf8fd',
     autoHideMenuBar: true,
@@ -181,7 +181,7 @@ function createWindow() {
 
   const indexFile = path.join(__dirname, '..', 'dist', 'index.html');
   mainWindow.loadFile(indexFile).catch((error) => {
-    dialog.showErrorBox('BoomShare', `Не удалось открыть интерфейс приложения.\n${error.message}`);
+    dialog.showErrorBox('KostylShare', `Не удалось открыть интерфейс приложения.\n${error.message}`);
   });
 }
 
@@ -310,7 +310,7 @@ function registerIpc() {
       }
       const choice = await dialog.showMessageBox(mainWindow, {
         type: 'warning',
-        title: 'BoomShare — запуск файла',
+        title: 'KostylShare — запуск файла',
         message: `Открыть исполняемый файл «${path.basename(target)}»?`,
         detail: 'Запускайте только файлы от устройств, которым вы доверяете.',
         buttons: ['Показать в папке', 'Открыть всё равно', 'Отмена'],

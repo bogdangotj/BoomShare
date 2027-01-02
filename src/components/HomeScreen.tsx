@@ -9,6 +9,7 @@ import {
   transportLabel,
 } from '../lib/format';
 import { Icon } from './Icon';
+import { BrandMark, MissingTextureTile } from './Logo';
 
 const RISKY_OFFER_EXT_RE = /\.(exe|msi|msix|appx|bat|cmd|com|scr|ps1|psm1|vbs|vbe|js|jse|wsf|wsh|hta|lnk|reg|pif|dll|sys|jar|cpl|msc|scf|url|apk|sh)$/i;
 
@@ -23,29 +24,6 @@ function formatEta(seconds: number): string {
   return rest > 0 ? `${minutes} мин ${rest} с` : `${minutes} мин`;
 }
 
-function RadarArt({ live }: { live: boolean }) {
-  return (
-    <div className={`radar${live ? ' is-live' : ''}`} aria-hidden="true">
-      <span className="radar-ring r1" />
-      <span className="radar-ring r2" />
-      <span className="radar-ring r3" />
-      <span className="radar-sweep" />
-      <span className="radar-core">
-        <Icon name={live ? 'sensors' : 'swap_horiz'} size={34} />
-      </span>
-      <span className="radar-chip chip-wifi">
-        <Icon name="wifi" size={20} />
-      </span>
-      <span className="radar-chip chip-bt">
-        <Icon name="bluetooth" size={20} />
-      </span>
-      <span className="radar-chip chip-file">
-        <Icon name="description" size={20} />
-      </span>
-    </div>
-  );
-}
-
 function HeroCard({ boom }: { boom: BoomShareController }) {
   const { settings, info, receiveRunning, receiveBusy, picking, receiveAddress, capabilities } = boom;
   const platformIcon = info?.platform === 'windows' ? 'computer' : info?.platform === 'android' ? 'smartphone' : 'language';
@@ -57,12 +35,13 @@ function HeroCard({ boom }: { boom: BoomShareController }) {
         <div className="hero-copy">
           <span className="hero-device hero-device-row">
             <Icon name={platformIcon} size={16} />
-            {settings.deviceName || info?.defaultName || 'BoomShare'}
+            {settings.deviceName || info?.defaultName || 'KostylShare'}
           </span>
           <h1 className="hero-title">
             Файлы летят
             <span className="hero-title-mark">быстрее слов.</span>
           </h1>
+          <p className="hero-text">Обмен файлами по Wi‑Fi и Bluetooth рядом. Без интернета и регистрации.</p>
 
           <div className="hero-actions">
             <button
@@ -116,8 +95,8 @@ function HeroCard({ boom }: { boom: BoomShareController }) {
             <span className="hero-drop-hint">Можно перетащить файлы прямо в окно</span>
           )}
         </div>
-        <div className="hero-art">
-          <RadarArt live={receiveRunning} />
+        <div className="hero-art" aria-hidden="true">
+          <BrandMark size={96} />
         </div>
       </div>
     </section>
@@ -270,11 +249,15 @@ const TransferCard = memo(function TransferCard({
         )}
       </div>
 
-      {active && (
-        <div className={`progress-track${transfer.status === 'started' ? ' indeterminate' : ''}`} role="progressbar" aria-valuemin={0} aria-valuemax={100} aria-valuenow={transfer.status === 'progress' ? percent : undefined}>
+      {active && (transfer.status === 'started' ? (
+        <div className="transfer-loading">
+          <MissingTextureTile size={24} animated />
+        </div>
+      ) : (
+        <div className="progress-track" role="progressbar" aria-valuemin={0} aria-valuemax={100} aria-valuenow={transfer.status === 'progress' ? percent : undefined}>
           <span className="progress-fill" style={{ width: `${transfer.status === 'progress' ? percent : 0}%` }} />
         </div>
-      )}
+      ))}
 
       <div className="transfer-foot">
         <span>
@@ -516,7 +499,12 @@ function DevicesCard({ boom, onManual }: { boom: BoomShareController; onManual: 
         </div>
       )}
 
-      {scanning && <div className="scan-bar" aria-hidden="true"><span /></div>}
+      {scanning && (
+        <div className="scan-row" aria-hidden="true">
+          <MissingTextureTile size={20} animated />
+          <span>Ищем устройства…</span>
+        </div>
+      )}
 
       {filter === 'bluetooth' && showBtTab && (
         <div className="bt-tools">
@@ -562,9 +550,7 @@ function DevicesCard({ boom, onManual }: { boom: BoomShareController; onManual: 
         </div>
       ) : filter === 'bluetooth' && showBtTab && !boom.btEnabled ? null : (
         <div className="empty-state compact">
-          <span className="empty-icon">
-            <Icon name={filter === 'bluetooth' ? 'bluetooth_searching' : boom.wifiBlocked ? 'wifi_lock' : 'wifi_tethering'} size={30} />
-          </span>
+          <MissingTextureTile size={48} className="empty-tile" />
           {filter === 'bluetooth' ? (
             <>
               <h3>{btScanning ? 'Ищем устройства…' : 'Ничего не найдено'}</h3>
@@ -741,7 +727,7 @@ function ManualConnectDialog({ open, onClose, boom }: { open: boolean; onClose: 
               Отмена
             </button>
             <button type="submit" className="btn btn-filled" disabled={busy || !address.trim()}>
-              {busy ? <span className="mini-spinner dark" aria-hidden="true" /> : <Icon name="link" />}
+              {busy ? <MissingTextureTile size={20} animated /> : <Icon name="link" />}
               {busy ? 'Подключаемся…' : 'Подключиться'}
             </button>
           </div>
