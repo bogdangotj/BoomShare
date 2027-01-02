@@ -307,14 +307,14 @@ public class BoomSharePlugin extends Plugin {
     }
 
     public static String getAppVersion(Context context) {
-        if (context == null) return "1.3.0";
+        if (context == null) return "1.3.1";
         try {
             PackageInfo info = context.getPackageManager().getPackageInfo(context.getPackageName(), 0);
             if (info.versionName != null && !info.versionName.isEmpty()) return info.versionName;
         } catch (Exception ignored) {
             // Fall back to the bundled version.
         }
-        return "1.3.0";
+        return "1.3.1";
     }
 
     public static String getDefaultDeviceName() {

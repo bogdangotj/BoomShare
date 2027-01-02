@@ -4,7 +4,7 @@ const SETTINGS_KEY = 'boomshare.settings.v1';
 const HISTORY_KEY = 'boomshare.history.v1';
 const LAST_EVENT_KEY = 'boomshare.lastEventAt.v1';
 
-export const APP_VERSION = typeof __APP_VERSION__ === 'string' && __APP_VERSION__ ? __APP_VERSION__ : '1.3.0';
+export const APP_VERSION = typeof __APP_VERSION__ === 'string' && __APP_VERSION__ ? __APP_VERSION__ : '1.3.1';
 
 export const DEFAULT_SEED = '#A9421C';
 
